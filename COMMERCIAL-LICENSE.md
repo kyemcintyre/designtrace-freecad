@@ -35,4 +35,4 @@ under Australian Consumer Law.
 
 ## 6. Law
 
-This licence is governed by the law of [STATE], Australia (to be completed by the Licensor), and its courts.
+This licence is governed by the law of New South Wales, Australia, and the courts of that State.
