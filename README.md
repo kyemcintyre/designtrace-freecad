@@ -141,3 +141,17 @@ Dual licensed, by Kye McIntyre (Kye's Workshop):
   service you do not want to open-source. Contact info@kyemcintyre.net.
 
 You may choose either. Contributions need the agreement described in `CONTRIBUTING.md`.
+
+## Releases (maintainers)
+
+Pushes to `main` run semantic-release from the Conventional Commit messages: it tags `vX.Y.Z` and attaches `designtrace-freecad-X.Y.Z.zip` (unzip into FreeCAD's `Mod` folder) to a GitHub release. The version and date in that zip's `package.xml` are always set.
+
+To also commit them to `main` (`chore(release): X.Y.Z [skip ci]`, so FreeCAD's Addon Manager, which reads `package.xml` from `main`, shows the real version), the release has to push past `main`'s pull-request rule. Use a GitHub App:
+
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps) with repository permission **Contents: Read and write**, no webhook, installable by you only. Install it on this repository only.
+2. Generate a private key for the App. Add the App's **Client ID** as the Actions variable `RELEASE_APP_CLIENT_ID` and the key's whole `.pem` text as the Actions secret `RELEASE_APP_PRIVATE_KEY`.
+3. Add the App under **Settings → Rules → Rulesets → main → Bypass list** (mode: always).
+
+(A fine-grained personal access token with Contents: Read and write, saved as the secret `RELEASE_TOKEN` from someone who can bypass the ruleset, also works.)
+
+Without either, the release still works and the repository keeps `0.0.1`.

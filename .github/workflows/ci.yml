@@ -1,7 +1,24 @@
-name: CI
+# Test every push to main and every pull request; on main, release with semantic-release.
+#
+# Releases: the commit messages since the last tag (Conventional Commits) decide the next version
+# (fix: patch, feat: minor, BREAKING CHANGE: major). semantic-release tags vX.Y.Z and publishes a GitHub
+# release with designtrace-freecad-X.Y.Z.zip (unzip into FreeCAD's Mod folder). The version is set only
+# inside the zip: nothing is committed back to main. The first release is v0.1.0 (the history starts at the v0.0.0 tag).
+name: CI and release
+
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,6 +31,65 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Compile everything (the GUI modules need FreeCAD, so they are only compiled)
-        run: python -m compileall -q Init.py InitGui.py designtrace_fc
+        run: python -m compileall -q Init.py InitGui.py designtrace_fc .github/scripts
       - name: Unit tests
         run: python -m unittest discover -s tests -t . -v
+
+  package:
+    name: Package (no release)
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python .github/scripts/package.py "0.0.0-ci.${{ github.run_number }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: designtrace-freecad
+          path: dist/*.zip
+          retention-days: 14
+
+  release:
+    name: Release
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the tag and the GitHub release (and the version commit, if RELEASE_TOKEN is not used)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: npm ci --no-audit --no-fund
+
+      # main only accepts pull requests, which the built-in GITHUB_TOKEN cannot get around. To also commit the new version to package.xml
+      # on main (so FreeCAD's Addon Manager shows it), let the release push as a GitHub App that the main ruleset lets bypass
+      # (variable RELEASE_APP_CLIENT_ID + secret RELEASE_APP_PRIVATE_KEY), or with a RELEASE_TOKEN secret (a personal access token).
+      # See README "Releases". Without either the release still works; the version is then only inside the zip.
+      - name: Release token from the GitHub App
+        id: app
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: semantic-release
+        env:
+          GITHUB_TOKEN: ${{ steps.app.outputs.token || secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          DESIGNTRACE_COMMIT_VERSION: ${{ (steps.app.outputs.token != '' || secrets.RELEASE_TOKEN != '') && 'true' || 'false' }}
+        run: npx semantic-release

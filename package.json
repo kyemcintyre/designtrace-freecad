@@ -1,0 +1,20 @@
+{
+  "name": "designtrace-freecad-release",
+  "private": true,
+  "description": "Release tooling for the DesignTrace FreeCAD workbench (semantic-release). Not part of the workbench.",
+  "license": "GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial",
+  "author": "Kye McIntyre (https://kyemcintyre.net)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kyemcintyre/designtrace-freecad.git"
+  },
+  "scripts": {
+    "release": "semantic-release"
+  },
+  "devDependencies": {
+    "@semantic-release/exec": "^7.1.0",
+    "@semantic-release/git": "^10.0.1",
+    "conventional-changelog-conventionalcommits": "^9.3.1",
+    "semantic-release": "^25.0.9"
+  }
+}
