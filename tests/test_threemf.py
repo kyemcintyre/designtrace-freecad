@@ -50,6 +50,12 @@ class SettingTest(unittest.TestCase):
         s.include_hardware = True
         self.assertTrue(s.include_hardware)
 
+    def test_split_exports_off_by_default(self):
+        s = config.Settings(config.MemoryStore(), environ={})
+        self.assertFalse(s.split_exports)
+        s.split_exports = True
+        self.assertTrue(s.split_exports)
+
 
 if __name__ == "__main__":
     unittest.main()

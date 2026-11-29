@@ -39,5 +39,16 @@ class ExportsTest(unittest.TestCase):
                 exports.upload(c, 5, Path(d, "missing.step"))
 
 
+class PartNamesTest(unittest.TestCase):
+    def test_export_path_with_and_without_a_part(self):
+        self.assertEqual(exports.export_path("/w/PRT-0001-a.FCStd", "stl", "/o").name, "PRT-0001-a.stl")
+        self.assertEqual(exports.export_path("/w/PRT-0001-a.FCStd", "stl", "/o", "lid").name, "PRT-0001-a-lid.stl")
+
+    def test_as_list(self):
+        self.assertEqual([p.name for p in exports.as_list("/o/a.stl")], ["a.stl"])
+        self.assertEqual([p.name for p in exports.as_list(["/o/a.stl", "/o/b.stl"])], ["a.stl", "b.stl"])
+
+
+
 if __name__ == "__main__":
     unittest.main()

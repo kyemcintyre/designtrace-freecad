@@ -121,6 +121,15 @@ class Settings:
     # -- presentation exports ----------------------------------------------------------------
 
     @property
+    def split_exports(self) -> bool:
+        """Whether STEP, STL and 3MF exports are one file per part (a part may have several) instead of one file."""
+        return self.store.get_bool("SplitExports", False)
+
+    @split_exports.setter
+    def split_exports(self, value: bool) -> None:
+        self.store.set_bool("SplitExports", bool(value))
+
+    @property
     def include_hardware(self) -> bool:
         """Whether a pushed 3MF includes parts linked from a file in another folder (magnets, screws...); off by default."""
         return self.store.get_bool("ThreeMFIncludeHardware", False)

@@ -96,7 +96,7 @@ next to the source file, as a *presentation* file of the same revision, named li
 Your choice is remembered. The export is made from the document as it is open in FreeCAD (its visible top-level objects, or the first
 TechDraw page for a PDF). A **3MF** is written by the plugin itself with one named object per part: assemblies, App::Part and
 groups are opened up, each part keeps its label (a trailing `_Link` dropped) and its assembled position, and parts linked from a
-file in another folder (magnets, screws: hardware) are left out unless you tick *Include hardware* in Settings; a file that is not open is not exported. An export that fails is reported, and the push itself still stands.
+file in another folder (magnets, screws: hardware) are left out unless you tick *Include hardware* in Settings. A part has one source file but may have several STEP, STL or 3MF files: tick *Export one file per part* in Settings and an assembly uploads `<source>-<part>.<fmt>` for each part instead of a single file; a file that is not open is not exported. An export that fails is reported, and the push itself still stands.
 Visibility to customers is set in DesignTrace as for any file. **These exports have not been tried in a real FreeCAD yet**
 (the rest is covered by tests that do not need it).
 
