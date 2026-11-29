@@ -17,7 +17,7 @@ revisions for review.
 
 ## Install (development)
 
-Copy or symlink this folder into FreeCAD's `Mod` folder (`Std_DlgParameter`: **Help → About FreeCAD →
+Copy or symlink this folder into FreeCAD's `Mod` folder (**Help → About FreeCAD →
 Open user config folder**, then `Mod/`), restart FreeCAD and pick the **DesignTrace** workbench.
 
 ## Settings and the API key
