@@ -76,10 +76,20 @@ jobs:
       - run: npm ci --no-audit --no-fund
 
       # main only accepts pull requests, which the built-in GITHUB_TOKEN cannot get around. To also commit the new version to package.xml
-      # on main (so FreeCAD's Addon Manager shows it), add a RELEASE_TOKEN secret that may push to main (see README "Releases").
-      # Without it the release still works; the version is then only inside the zip.
+      # on main (so FreeCAD's Addon Manager shows it), let the release push as a GitHub App that the main ruleset lets bypass
+      # (variable RELEASE_APP_CLIENT_ID + secret RELEASE_APP_PRIVATE_KEY), or with a RELEASE_TOKEN secret (a personal access token).
+      # See README "Releases". Without either the release still works; the version is then only inside the zip.
+      - name: Release token from the GitHub App
+        id: app
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: semantic-release
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          DESIGNTRACE_COMMIT_VERSION: ${{ secrets.RELEASE_TOKEN != '' && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ steps.app.outputs.token || secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          DESIGNTRACE_COMMIT_VERSION: ${{ (steps.app.outputs.token != '' || secrets.RELEASE_TOKEN != '') && 'true' || 'false' }}
         run: npx semantic-release

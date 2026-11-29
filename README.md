@@ -143,10 +143,12 @@ You may choose either. Contributions need the agreement described in `CONTRIBUTI
 
 Pushes to `main` run semantic-release from the Conventional Commit messages: it tags `vX.Y.Z` and attaches `designtrace-freecad-X.Y.Z.zip` (unzip into FreeCAD's `Mod` folder) to a GitHub release. The version and date in that zip's `package.xml` are always set.
 
-To also commit them to `main` (`chore(release): X.Y.Z [skip ci]`, so FreeCAD's Addon Manager, which reads `package.xml` from `main`, shows the real version), `main`'s ruleset needs a way for the release to push past its pull-request rule:
+To also commit them to `main` (`chore(release): X.Y.Z [skip ci]`, so FreeCAD's Addon Manager, which reads `package.xml` from `main`, shows the real version), the release has to push past `main`'s pull-request rule. Use a GitHub App:
 
-1. Create a fine-grained personal access token for this repository with **Contents: Read and write** (or use a GitHub App token), owned by someone who can bypass the ruleset.
-2. Add that person's role (or the App) under **Settings → Rules → Rulesets → main → Bypass list**.
-3. Save the token as the repository Actions secret `RELEASE_TOKEN`.
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps) with repository permission **Contents: Read and write**, no webhook, installable by you only. Install it on this repository only.
+2. Generate a private key for the App. Add the App's **Client ID** as the Actions variable `RELEASE_APP_CLIENT_ID` and the key's whole `.pem` text as the Actions secret `RELEASE_APP_PRIVATE_KEY`.
+3. Add the App under **Settings → Rules → Rulesets → main → Bypass list** (mode: always).
 
-Without the secret the release still works and the repository keeps `0.0.1`.
+(A fine-grained personal access token with Contents: Read and write, saved as the secret `RELEASE_TOKEN` from someone who can bypass the ruleset, also works.)
+
+Without either, the release still works and the repository keeps `0.0.1`.
