@@ -38,7 +38,7 @@ class PackageScriptTest(unittest.TestCase):
             self.assertTrue(all(n.startswith("DesignTrace/") for n in names))
             for needed in ("Init.py", "InitGui.py", "package.xml", "LICENSE", "designtrace_fc/api.py", "Resources/designtrace.svg", "CHANGELOG.md"):
                 self.assertIn("DesignTrace/" + needed, names)
-            for left_out in ("tests/", ".github/", "package.json", ".releaserc.json", ".gitignore"):
+            for left_out in ("tests/", ".github/", "package.json", ".releaserc.js", ".gitignore"):
                 self.assertFalse([n for n in names if n.startswith("DesignTrace/" + left_out)], left_out)
             self.assertIn("<version>1.2.3</version>", zf.read("DesignTrace/package.xml").decode())
             self.assertIn('__version__ = "1.2.3"', zf.read("DesignTrace/designtrace_fc/__init__.py").decode())
@@ -52,10 +52,36 @@ class PackageScriptTest(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("Usage", run.stderr)
 
+    def test_bump_edits_only_the_version_and_date(self):
+        import importlib.util
+        import shutil
+
+        spec = importlib.util.spec_from_file_location("dt_package", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "designtrace_fc").mkdir()
+        shutil.copy(ROOT / "package.xml", tmp / "package.xml")
+        shutil.copy(ROOT / "designtrace_fc" / "__init__.py", tmp / "designtrace_fc" / "__init__.py")
+        mod.bump("3.4.5", tmp)
+        xml = (tmp / "package.xml").read_text()
+        self.assertIn("<version>3.4.5</version>", xml)
+        self.assertRegex(xml, r"<date>\d{4}-\d{2}-\d{2}</date>")
+        self.assertIn('__version__ = "3.4.5"', (tmp / "designtrace_fc" / "__init__.py").read_text())
+        before, after = (ROOT / "package.xml").read_text(), xml
+        self.assertEqual(re.sub(r"<(version|date)>[^<]*", "", before), re.sub(r"<(version|date)>[^<]*", "", after))
+
+    def test_bump_cli_refuses_a_bad_version(self):
+        run = subprocess.run([sys.executable, str(SCRIPT), "--bump", "latest"], cwd=ROOT, capture_output=True, text=True)
+        self.assertNotEqual(run.returncode, 0)
+
     def test_release_config_matches_the_script(self):
-        cfg = json.loads((ROOT / ".releaserc.json").read_text())
-        self.assertEqual(cfg["branches"], ["main"])
-        self.assertEqual(cfg["tagFormat"], "v${version}")
-        text = json.dumps(cfg)
+        text = (ROOT / ".releaserc.js").read_text()
+        self.assertIn('branches: ["main"]', text)
+        self.assertIn('tagFormat: "v${version}"', text)
         self.assertIn(".github/scripts/package.py", text)
         self.assertTrue(re.search(r"dist/designtrace-freecad-\*\.zip", text))
+        # committing the version is opt-in, and only the two version files are committed
+        self.assertIn('DESIGNTRACE_COMMIT_VERSION === "true"', text)
+        self.assertIn('assets: ["package.xml", "designtrace_fc/__init__.py"]', text)
+        self.assertIn("[skip ci]", text)

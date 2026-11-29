@@ -2,9 +2,10 @@
 """Build the release package <outdir>/designtrace-freecad-<version>.zip for FreeCAD's Mod folder.
 
     python .github/scripts/package.py <x.y.z> [outdir] [release-notes.md]
+    python .github/scripts/package.py --bump <x.y.z>     (edit package.xml and __version__ in the working tree)
 
-The zip holds one folder, DesignTrace/, to unzip into FreeCAD's Mod folder. The version is never committed: the repository
-says 0.0.1, and only the copies inside the zip get <version>/<date> in package.xml and __version__ in designtrace_fc/__init__.py.
+The zip holds one folder, DesignTrace/, to unzip into FreeCAD's Mod folder; its package.xml and __version__ carry <version> and
+today's date. The repository gets them only when the release may commit to main (see .releaserc.js), else it keeps 0.0.1.
 With release notes, the zip also holds CHANGELOG.md with them. Only files tracked by git are packaged, minus development
 files (tests, CI, release tooling). Run by semantic-release, which attaches the zip to the GitHub release of tag v<x.y.z>.
 """
@@ -24,7 +25,7 @@ EXCLUDE = (
     re.compile(r"^\.github/"),
     re.compile(r"^tests/"),
     re.compile(r"^\.gitignore$"),
-    re.compile(r"^\.releaserc\.json$"),
+    re.compile(r"^\.releaserc\.js$"),
     re.compile(r"^package(-lock)?\.json$"),
     re.compile(r"(^|/)__pycache__/"),
 )
@@ -41,6 +42,16 @@ def replace_once(text: str, pattern: str, replacement: str, name: str) -> str:
     if count != 1:
         raise SystemExit(f"Expected exactly one {name} to replace, found {count}")
     return new
+
+
+def bump(version: str, root: Path = ROOT) -> None:
+    """Write the version (and today's date) into package.xml and __version__ in the working tree; semantic-release commits them when asked."""
+    today = datetime.date.today().isoformat()
+    pkg = root / "package.xml"
+    text = replace_once(pkg.read_text(encoding="utf-8"), r"(<version>)[^<]*(</version>)", version, "<version>")
+    pkg.write_text(replace_once(text, r"(<date>)[^<]*(</date>)", today, "<date>"), encoding="utf-8")
+    init = root / "designtrace_fc" / "__init__.py"
+    init.write_text(replace_once(init.read_text(encoding="utf-8"), r"""(__version__\s*=\s*")[^"]*(")""", version, "__version__"), encoding="utf-8")
 
 
 def build(version: str, outdir: Path, notes: str = "") -> Path:
@@ -65,6 +76,12 @@ def build(version: str, outdir: Path, notes: str = "") -> Path:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "--bump":
+        if not VERSION.match(argv[1]):
+            sys.stderr.write("Usage: python package.py --bump <x.y.z>\n")
+            return 1
+        bump(argv[1])
+        return 0
     if not argv or not VERSION.match(argv[0]):
         sys.stderr.write("Usage: python package.py <x.y.z> [outdir] [release-notes.md]\n")
         return 1

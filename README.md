@@ -131,3 +131,15 @@ panels were also run headless with PySide6 against a stub server (`QT_QPA_PLATFO
 ## Licence
 
 GPL-3.0-or-later, as DesignTrace.
+
+## Releases (maintainers)
+
+Pushes to `main` run semantic-release from the Conventional Commit messages: it tags `vX.Y.Z` and attaches `designtrace-freecad-X.Y.Z.zip` (unzip into FreeCAD's `Mod` folder) to a GitHub release. The version and date in that zip's `package.xml` are always set.
+
+To also commit them to `main` (`chore(release): X.Y.Z [skip ci]`, so FreeCAD's Addon Manager, which reads `package.xml` from `main`, shows the real version), `main`'s ruleset needs a way for the release to push past its pull-request rule:
+
+1. Create a fine-grained personal access token for this repository with **Contents: Read and write** (or use a GitHub App token), owned by someone who can bypass the ruleset.
+2. Add that person's role (or the App) under **Settings → Rules → Rulesets → main → Bypass list**.
+3. Save the token as the repository Actions secret `RELEASE_TOKEN`.
+
+Without the secret the release still works and the repository keeps `0.0.1`.
