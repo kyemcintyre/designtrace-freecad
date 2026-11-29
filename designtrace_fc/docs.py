@@ -40,6 +40,17 @@ def has_unsaved_changes(doc) -> bool:
         return True
 
 
+def mark_saved(doc) -> None:
+    """Clear the GUI's modified flag after a save made from Python. FreeCAD only clears it for its own Save command (Std_Save), so without
+    this every later has_unsaved_changes() stays True and every push would save again, changing the file's bytes each time."""
+    try:
+        import FreeCADGui
+
+        FreeCADGui.getDocument(doc.Name).Modified = False
+    except Exception:  # no GUI document (headless): nothing to clear
+        pass
+
+
 def save(doc, force: bool = False) -> str:
     """Save in place unless nothing changed (every FreeCAD save alters the file, which would hide "unchanged");
     returns the file name. Raises ValueError for a document that was never saved."""
@@ -47,12 +58,14 @@ def save(doc, force: bool = False) -> str:
         raise ValueError("Save the document first (File > Save), then try again.")
     if force or has_unsaved_changes(doc):
         doc.save()
+        mark_saved(doc)
     return doc.FileName
 
 
 def save_as(doc, path: str | Path) -> str:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     doc.saveAs(str(path))
+    mark_saved(doc)
     return doc.FileName
 
 
@@ -116,6 +129,28 @@ def references_of_path(path: str | Path):
     return None if doc is None else references(doc)
 
 
+def path_key(path: str | Path) -> str:
+    return str(Path(path).resolve())
+
+
+def reference_map(doc) -> dict[str, list]:
+    """References of this document and of every open document it links to, directly or not, by path_key(file). Files that are not open are
+    absent (their links cannot be read). Read on the GUI thread so a worker thread never has to touch FreeCAD."""
+    found: dict[str, list] = {}
+    todo = [doc]
+    while todo:
+        current = todo.pop()
+        if not current.FileName or path_key(current.FileName) in found:
+            continue
+        refs = references(current)
+        found[path_key(current.FileName)] = refs
+        for ref in refs:
+            other = loaded_document(ref.path)
+            if other is not None:
+                todo.append(other)
+    return found
+
+
 def save_linked_changes(doc) -> list[str]:
     """Save every open document this one links to (directly or not) that has unsaved changes; returns their file names."""
     saved, seen, todo = [], {doc.Name}, [doc]
@@ -128,6 +163,7 @@ def save_linked_changes(doc) -> list[str]:
             todo.append(other)
             if has_unsaved_changes(other):
                 other.save()
+                mark_saved(other)
                 saved.append(other.FileName)
     return saved
 

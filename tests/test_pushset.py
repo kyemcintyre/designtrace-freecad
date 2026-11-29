@@ -109,6 +109,26 @@ class PushSetTest(unittest.TestCase):
         pushset.execute_set(pset, self.client, self.m)
         self.assertEqual([c[0] for c in self.client.calls], ["sync"])
 
+    def test_links_of_a_changed_assembly_that_is_not_open_are_warned_about(self):
+        self.build(part_changed=False)
+        self.refs = lambda path: None  # get_refs: the file is not open in FreeCAD
+        pset = self.plan()
+        self.assertEqual(len(pset.warnings), 1)
+        self.assertIn("ASM-0001", pset.warnings[0])
+        self.assertIn("not open in FreeCAD", pset.warnings[0])
+        self.assertIn("left as they are", pset.warnings[0])  # the open Draft keeps the links it has
+        self.assertTrue(pset.ready)
+        self.build(asm_status=2, part_changed=False)  # released: the push makes a new revision, which starts without links
+        self.refs = lambda path: None
+        self.assertIn("will have none", self.plan().warnings[0])
+
+    def test_no_warning_when_the_links_were_read_or_nothing_is_pushed(self):
+        self.build(part_changed=False)
+        self.assertEqual(self.plan().warnings, [])
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)  # file unchanged: nothing to push
+        self.refs = lambda path: None
+        self.assertEqual(self.plan().warnings, [])
+
     def test_nothing_to_do_when_file_and_links_match(self):
         self.build(part_changed=False, asm_links=[link(1, 110, 11)])
         self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)

@@ -7,7 +7,9 @@ from pathlib import Path
 
 from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, binding, config, docs, exports, model, pushset, sync
+import functools
+
+from . import api, binding, config, docs, errors, exports, model, pushset, sync, ui_worker, worker
 
 TYPES = [("Part", "part"), ("Assembly", "assembly"), ("Drawing", "drawing")]
 DRAWING_TYPES = [("Concept", "concept"), ("Proof", "proof"), ("TDS", "tds")]
@@ -27,17 +29,27 @@ def make_client(settings: config.Settings, parent) -> api.Client | None:
 
 
 def run_call(parent, func, *args, **kwargs):
-    """Run a client call behind a wait cursor. Shows the server's message and returns None on failure."""
-    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+    """Run a client call on a worker thread behind a wait cursor. Shows the server's message and returns None on failure.
+    func must not touch FreeCAD or Qt (hand that back with worker.on_gui())."""
     try:
-        return func(*args, **kwargs)
-    except (api.ApiError, sync.SyncError, ValueError) as exc:
-        QtWidgets.QApplication.restoreOverrideCursor()
-        QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
+        return ui_worker.run(functools.partial(func, *args, **kwargs), "Talking to DesignTrace...")
+    except Exception as exc:  # shown to the user; the unexpected ones are also logged
+        errors.log_unexpected(exc)
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", errors.describe(exc))
         return None
-    finally:
-        while QtWidgets.QApplication.overrideCursor() is not None:
-            QtWidgets.QApplication.restoreOverrideCursor()
+
+
+def guarded(func):
+    """A flow started from a command (settings, parent, ...) never raises into Qt: whatever goes wrong is shown, and returns None."""
+    @functools.wraps(func)
+    def wrapper(settings, parent, *args, **kwargs):
+        try:
+            return func(settings, parent, *args, **kwargs)
+        except Exception as exc:
+            errors.log_unexpected(exc)
+            QtWidgets.QMessageBox.warning(parent, "DesignTrace", errors.describe(exc))
+            return None
+    return wrapper
 
 
 def _combo(items) -> QtWidgets.QComboBox:
@@ -80,6 +92,7 @@ class CreateDesignDialog(QtWidgets.QDialog):
         return self.label.text().strip(), self.description.toPlainText().strip(), self.ownership.currentData()
 
 
+@guarded
 def create_design(settings: config.Settings, parent) -> dict | None:
     dlg = CreateDesignDialog(parent)
     if not dlg.exec():
@@ -94,18 +107,28 @@ def create_design(settings: config.Settings, parent) -> dict | None:
 class AddComponentDialog(QtWidgets.QDialog):
     """Pick the design, the type and the name for the open document."""
 
-    def __init__(self, designs: list[model.DesignSummary], suggested_type: str, suggested_label: str, parent=None):
+    def __init__(self, page: model.DesignPage, suggested_type: str, suggested_label: str, parent=None, search=None):
+        """`search(text)` returns a DesignPage for what was typed (None when the call failed); without it there is no search box."""
         super().__init__(parent)
         self.setWindowTitle("Add document to DesignTrace")
+        self._search = search
+        self.designs: list[model.DesignSummary] = []
         self.design = QtWidgets.QComboBox()
-        for d in designs:
-            self.design.addItem(d.title, d.id)
+        self.find = QtWidgets.QLineEdit()
+        self.find.setPlaceholderText("Search designs (number, name, customer) and press Enter")
+        self.find.setVisible(search is not None)
+        self.find.returnPressed.connect(self._do_search)
+        self.shown = QtWidgets.QLabel()
+        self.shown.setWordWrap(True)
+        self._fill(page)
         self.type = _combo(TYPES)
         self.type.setCurrentIndex(max(0, self.type.findData(suggested_type)))
         self.drawing_type = _combo(DRAWING_TYPES)
         self.label = QtWidgets.QLineEdit(suggested_label)
         form = QtWidgets.QFormLayout()
+        form.addRow("Find", self.find)
         form.addRow("Design", self.design)
+        form.addRow("", self.shown)
         form.addRow("Type", self.type)
         self.drawing_row_label = QtWidgets.QLabel("Drawing type")
         form.addRow(self.drawing_row_label, self.drawing_type)
@@ -119,6 +142,25 @@ class AddComponentDialog(QtWidgets.QDialog):
         layout.addLayout(form)
         layout.addWidget(buttons)
         self.setMinimumWidth(380)
+
+    def _fill(self, page: model.DesignPage) -> None:
+        self.designs = list(page.items)
+        self.design.clear()
+        for d in self.designs:
+            self.design.addItem(d.title, d.id)
+        more = page.total > len(page.items)
+        self.shown.setText(f"Showing {len(page.items)} of {page.total} designs. Search to find the others." if more else "")
+        self.shown.setVisible(more)
+
+    def _do_search(self) -> None:
+        if self._search is None:
+            return
+        page = self._search(self.find.text().strip())
+        if page is not None:
+            self._fill(page)
+
+    def design_ref(self) -> str:
+        return next((d.ref for d in self.designs if d.id == self.design.currentData()), "")
 
     def _type_changed(self) -> None:
         show = self.type.currentData() == "drawing"
@@ -140,6 +182,7 @@ class AddComponentDialog(QtWidgets.QDialog):
                 "drawing_type": self.drawing_type.currentData() if kind == "drawing" else None}
 
 
+@guarded
 def add_document(settings: config.Settings, parent, design_id: int | None = None) -> binding.Binding | None:
     """Make the open document a new component: create it on the server, save it under its number, bind it, push it."""
     doc = docs.active_document()
@@ -156,7 +199,12 @@ def add_document(settings: config.Settings, parent, design_id: int | None = None
     if raw is None:
         return None
     page = model.DesignPage.parse(raw)
-    dlg = AddComponentDialog(page.items, binding.guess_component_type(docs.type_ids(doc)), doc.Label, parent)
+
+    def search(text: str) -> model.DesignPage | None:
+        found = run_call(parent, client.staff_designs, text, 0, 200, status="active")
+        return None if found is None else model.DesignPage.parse(found)
+
+    dlg = AddComponentDialog(page, binding.guess_component_type(docs.type_ids(doc)), doc.Label, parent, search)
     if design_id is not None and dlg.design.findData(design_id) >= 0:
         dlg.design.setCurrentIndex(dlg.design.findData(design_id))
     if not dlg.exec():
@@ -165,7 +213,7 @@ def add_document(settings: config.Settings, parent, design_id: int | None = None
     created = run_call(parent, client.create_component, v["design_id"], v["type"], v["label"], v["drawing_type"])
     if created is None:
         return None
-    design_ref = next((d.ref for d in page.items if d.id == v["design_id"]), "")
+    design_ref = dlg.design_ref()
     b = binding.Binding(client.base_url, v["design_id"], design_ref, int(created["id"]), created["ref"], v["type"])
     target = Path(settings.work_folder) / design_ref / binding.file_name_for(b.component_ref, v["label"])
     try:
@@ -199,7 +247,9 @@ def describe_set(pset: pushset.PushSet) -> str:
         lines = [f"{item.component.ref}  {plan.path.name} ({model.human_size(plan.size)}): {what}"]
         if item.diff is not None and not item.diff.same:
             lines += ["    " + text for text in item.diff.lines(pset.names)]
+        lines += [f"    warning: {w}" for w in plan.warnings]
         blocks.append("\n".join(lines))
+    blocks += [f"warning: {w}" for w in pset.warnings]
     return "\n\n".join(blocks)
 
 
@@ -243,6 +293,7 @@ class PushDialog(QtWidgets.QDialog):
         return [f for f, box in self.format_boxes.items() if box.isChecked()]
 
 
+@guarded
 def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | None:
     """Save the open document (and the open documents it links to), then push it with the changed files it links to."""
     doc = docs.active_document()
@@ -266,13 +317,16 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
         return None
 
+    refs_by_path = docs.reference_map(doc)  # read here: FreeCAD documents and settings are not touched from the worker thread
+    work_folder = settings.work_folder
+
     def build():
         overviews = pushset.Overviews(client)
         component = overviews.by_id(b.design_id).components.get(b.component_id)
         if component is None:
             raise sync.SyncError(f"{b.component_ref} is no longer in {b.design_ref} on the server")
-        manifest = sync.Manifest.load(settings.work_folder, client.base_url)
-        return manifest, pushset.plan_set(path, component, manifest, overviews, docs.references_of_path)
+        manifest = sync.Manifest.load(work_folder, client.base_url)
+        return manifest, pushset.plan_set(path, component, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p)))
 
     built = run_call(parent, build)
     if built is None:
@@ -291,7 +345,7 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
     if dlg.format_boxes:
         settings.export_formats = formats
     results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
-                       formats=formats, exporter=docs.export)
+                       formats=formats, exporter=lambda *a: worker.on_gui(docs.export, *a))
     if results is not None:
         lines = []
         for r in results:

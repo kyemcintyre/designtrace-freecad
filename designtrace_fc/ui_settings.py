@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, config
+from . import api, config, ui_worker
 
 
 class SettingsDialog(QtWidgets.QDialog):
@@ -85,9 +85,8 @@ class SettingsDialog(QtWidgets.QDialog):
             return
         self.test_button.setEnabled(False)
         self.result.setPlainText("Testing...")
-        QtWidgets.QApplication.processEvents()
         try:
-            report = client.check_connection()
+            report = ui_worker.run(client.check_connection)
         finally:
             self.test_button.setEnabled(True)
         self.result.setPlainText(report.summary() + ("\n\nConnected." if report.ok else ""))
