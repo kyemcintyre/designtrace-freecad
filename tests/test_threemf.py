@@ -15,6 +15,9 @@ class NamingTest(unittest.TestCase):
         self.assertEqual(threemf.clean_label("Bracket_Link", True), "Bracket")
         self.assertEqual(threemf.clean_label("Bracket_Link", False), "Bracket_Link")
         self.assertEqual(threemf.clean_label("_Link", True), "_Link")
+        self.assertEqual(threemf.clean_label("Bracket_Link001", True), "Bracket")
+        self.assertEqual(threemf.clean_label("Pin_Link12", True), "Pin")
+        self.assertEqual(threemf.part_names([threemf.clean_label(n, True) for n in ("Bracket_Link", "Bracket_Link001")]), ["Bracket", "Bracket_2"])
 
     def test_names_are_safe_and_unique(self):
         self.assertEqual(threemf.part_names(["A/B", "Leg", "Leg", "Leg", ""]), ["A_B", "Leg", "Leg_2", "Leg_3", "Part"])
