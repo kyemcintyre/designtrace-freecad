@@ -11,9 +11,9 @@ revisions for review.
 ## Requirements
 
 - FreeCAD 1.1 or later (built-in Assembly workbench)
-- DesignTrace **0.15 or newer**, which adds the staff write endpoints and the `flag` / revision `links` fields of the design overview
-  (DesignTrace pull request #27 until it is released). Browsing, release and compare also work on 0.14.0, but pulling stops with a
-  message there, because without the links an assembly's parts would be missed
+- A DesignTrace server with the staff write endpoints and the `flag` / revision `links` fields of the design overview
+  (DesignTrace pull request #27 until it is released). Browsing, release and compare work on 0.14.0; creating, pushing and pulling
+  assemblies need the newer server
 - A Dolibarr user with an API key and the DesignTrace rights for what you do (design, component
   and revision read/write; project time for CAD time)
 
@@ -29,7 +29,7 @@ customer or part number). Pick one to see its component tree: assemblies and dra
 parts they use or depict, each with its revisions and files. Badges show the open or current
 revision and its status, **Needs update** flags, and components that belong to another design
 (*external*, in italics). It needs the `flag` field and the revision `links` on the design overview,
-which are in DesignTrace 0.15 and newer.
+which need the DesignTrace server changes in pull request #27.
 
 ## Pulling and opening
 
@@ -49,7 +49,7 @@ first.
 
 ## Creating and pushing
 
-All three need DesignTrace 0.15 or newer (the write endpoints) and a staff API key with
+All three need a DesignTrace server with the write endpoints and a staff API key with
 the design, component and revision write rights.
 
 - **New design...** asks for a name, description and ownership and creates it on the server (customer and project are set in DesignTrace afterwards).

@@ -214,8 +214,6 @@ class BrowserPanel(QtWidgets.QWidget):
     def show_overview(self, overview: model.DesignOverview) -> None:
         self._overview = overview
         self._manifest = self._load_manifest()
-        if overview.too_old:
-            self.say(model.OLD_SERVER_MESSAGE, error=True)
         stack: list[QtWidgets.QTreeWidgetItem] = []
         count = 0
         for depth, comp, link in overview.walk():
@@ -232,8 +230,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self.component_tree.expandAll()
         for col in range(4):
             self.component_tree.resizeColumnToContents(col)
-        if not overview.too_old:
-            self.say(f"{overview.ref}: {count} components")
+        self.say(f"{overview.ref}: {count} components")
 
     def _component_item(self, comp: model.ComponentInfo, link: str) -> QtWidgets.QTreeWidgetItem:
         title = f"{link}: {comp.title}" if link else comp.title

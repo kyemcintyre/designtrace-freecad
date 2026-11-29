@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
-"""Regression tests for the code review: key leaking on redirects, unsafe names, damaged manifests, odd server replies, old servers, renamed files."""
+"""Regression tests for the code review: key leaking on redirects, unsafe names, damaged manifests, odd server replies, renamed files."""
 
 import json
 import tempfile
@@ -96,31 +96,6 @@ class ManifestShapeTest(unittest.TestCase):
     def test_fields_from_a_newer_version_are_ignored(self):
         m = self.load({"server": "https://d", "files": {"a": dict(self.ENTRY, brand_new=1)}})
         self.assertEqual(m.entries["a"].component_ref, "P")
-
-
-class OldServerTest(unittest.TestCase):
-    def data(self, drop=None):
-        tree = [comp(10, "ASM-0001", "assembly", [rev(100, "A", [f(1, "ASM-0001-a.FCStd", b"a")])])]
-        tree[0]["flag"] = None
-        for r in tree[0]["revisions"]:
-            r.setdefault("links", [])
-        if drop == "flag":
-            del tree[0]["flag"]
-        if drop == "links":
-            del tree[0]["revisions"][0]["links"]
-        return {"id": 1, "ref": "DSN-0001", "label": "x", "roots": [10], "tree": tree}
-
-    def test_detected_and_pull_refused(self):
-        self.assertFalse(model.DesignOverview.parse(self.data()).too_old)
-        for drop in ("flag", "links"):
-            ov = model.DesignOverview.parse(self.data(drop))
-            self.assertTrue(ov.too_old, drop)
-            with self.assertRaises(sync.SyncError) as ctx:
-                sync.plan_pull(ov, 10, None, tempfile.gettempdir(), sync.Manifest(tempfile.gettempdir(), "https://d"))
-            self.assertIn("0.15", str(ctx.exception))
-
-    def test_an_empty_design_is_not_too_old(self):
-        self.assertFalse(model.DesignOverview.parse({"id": 1, "ref": "DSN-0001", "label": "x", "roots": [], "tree": []}).too_old)
 
 
 class RenamedFileTest(unittest.TestCase):

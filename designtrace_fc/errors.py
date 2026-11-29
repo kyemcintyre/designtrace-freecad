@@ -20,8 +20,8 @@ def describe(exc: BaseException) -> str:
         return str(exc)
     if isinstance(exc, OSError):
         return f"A file problem: {exc}"
-    return (f"Something unexpected went wrong ({type(exc).__name__}: {exc}). If your DesignTrace server is older than 0.15 it may not "
-            "support this; otherwise please report it, the details are in the Report view.")
+    return (f"Something unexpected went wrong ({type(exc).__name__}: {exc}). If your DesignTrace server is older than the plugin expects it may not "
+            "support this; otherwise please report it. The details are in the Report view.")
 
 
 def log_unexpected(exc: BaseException) -> None:
