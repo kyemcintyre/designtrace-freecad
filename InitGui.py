@@ -1,25 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """DesignTrace workbench: registers the workbench and its commands in the FreeCAD GUI."""
 
-import os
-import sys
-
 import FreeCAD
 import FreeCADGui
 
-
-def _mod_dir() -> str:
-    """The folder this file is in. FreeCAD runs InitGui.py with exec(), where __file__ may be missing or point at FreeCAD's own files."""
-    try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        if os.path.isfile(os.path.join(here, "designtrace_fc", "__init__.py")):
-            return here
-    except NameError:
-        pass
-    for folder in sys.path:  # FreeCAD puts every Mod/<addon> folder on sys.path
-        if folder and os.path.isfile(os.path.join(folder, "designtrace_fc", "__init__.py")):
-            return folder
-    return os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "DesignTrace")
+# FreeCAD runs this file with exec() and separate globals and locals, so a name defined here at module level (a helper function, an import)
+# is not visible inside the methods below. Everything they need is imported or computed inside them.
 
 
 class DesignTraceWorkbench(FreeCADGui.Workbench):
@@ -27,7 +13,24 @@ class DesignTraceWorkbench(FreeCADGui.Workbench):
     ToolTip = "Sync designs, parts and assemblies with DesignTrace"
 
     def __init__(self):
-        self.__class__.Icon = os.path.join(_mod_dir(), "Resources", "designtrace.svg")
+        import os
+        import sys
+
+        mod_dir = None
+        try:
+            here = os.path.dirname(os.path.abspath(__file__))  # __file__ may be missing, or be FreeCAD's own file
+            if os.path.isfile(os.path.join(here, "designtrace_fc", "__init__.py")):
+                mod_dir = here
+        except NameError:
+            pass
+        if mod_dir is None:
+            for folder in sys.path:  # FreeCAD puts every Mod/<addon> folder on sys.path
+                if folder and os.path.isfile(os.path.join(folder, "designtrace_fc", "__init__.py")):
+                    mod_dir = folder
+                    break
+        if mod_dir is None:
+            mod_dir = os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "DesignTrace")
+        self.__class__.Icon = os.path.join(mod_dir, "Resources", "designtrace.svg")
 
     def Initialize(self):
         from designtrace_fc import commands
