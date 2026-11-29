@@ -11,14 +11,20 @@ from . import config, timer
 
 COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_NewDesign", "DesignTrace_AddDocument", "DesignTrace_Push", "DesignTrace_StartTimer", "DesignTrace_StopTimer", "DesignTrace_Settings"]
 
-_ICON = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Resources", "designtrace.svg")
+_RESOURCES = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Resources")
+
+
+def _icon(name: str) -> str:
+    """One icon per command (Resources/designtrace_<name>.svg), each its own colour and shape so the toolbar buttons can be told apart."""
+    return os.path.join(_RESOURCES, f"designtrace_{name}.svg")
+
 _DOCK_NAME = "DesignTraceBrowser"
 
 
 class BrowseCommand:
     def GetResources(self):
         return {
-            "Pixmap": _ICON,
+            "Pixmap": _icon("browse"),
             "MenuText": "Browse designs",
             "ToolTip": "Show the designs, parts and assemblies on the DesignTrace server",
         }
@@ -43,7 +49,7 @@ class BrowseCommand:
 class SettingsCommand:
     def GetResources(self):
         return {
-            "Pixmap": _ICON,
+            "Pixmap": _icon("settings"),
             "MenuText": "Settings...",
             "ToolTip": "Set the DesignTrace server address and API key, and test the connection",
         }
@@ -67,7 +73,7 @@ def _message(text: str) -> None:
 
 class NewDesignCommand:
     def GetResources(self):
-        return {"Pixmap": _ICON, "MenuText": "New design...", "ToolTip": "Create a design on the DesignTrace server"}
+        return {"Pixmap": _icon("new_design"), "MenuText": "New design...", "ToolTip": "Create a design on the DesignTrace server"}
 
     def IsActive(self):
         return True
@@ -86,7 +92,7 @@ class NewDesignCommand:
 class AddDocumentCommand:
     def GetResources(self):
         return {
-            "Pixmap": _ICON,
+            "Pixmap": _icon("add_document"),
             "MenuText": "Add document to DesignTrace...",
             "ToolTip": "Make the open document a part, assembly or drawing of a design and push it",
         }
@@ -108,7 +114,7 @@ class AddDocumentCommand:
 class PushCommand:
     def GetResources(self):
         return {
-            "Pixmap": _ICON,
+            "Pixmap": _icon("push"),
             "MenuText": "Push to DesignTrace...",
             "ToolTip": "Save the open document and send it to DesignTrace as the source file of its component",
         }
@@ -126,7 +132,7 @@ class PushCommand:
 
 class StartTimerCommand:
     def GetResources(self):
-        return {"Pixmap": _ICON, "MenuText": "Start CAD timer", "ToolTip": "Start timing CAD work on the open document's component"}
+        return {"Pixmap": _icon("timer_start"), "MenuText": "Start CAD timer", "ToolTip": "Start timing CAD work on the open document's component"}
 
     def IsActive(self):
         return FreeCAD.ActiveDocument is not None and timer.CadTimer(_settings().store).running() is None
@@ -141,7 +147,7 @@ class StartTimerCommand:
 
 class StopTimerCommand:
     def GetResources(self):
-        return {"Pixmap": _ICON, "MenuText": "Stop CAD timer and log time...", "ToolTip": "Stop the timer and log the time on the component in DesignTrace"}
+        return {"Pixmap": _icon("timer_stop"), "MenuText": "Stop CAD timer and log time...", "ToolTip": "Stop the timer and log the time on the component in DesignTrace"}
 
     def IsActive(self):
         return timer.CadTimer(_settings().store).running() is not None
