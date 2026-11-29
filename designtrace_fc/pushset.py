@@ -1,0 +1,156 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Push a document together with the changed files it links to, children first, then sync the links.
+
+Pure Python: the document's references come from a `get_refs(path)` callable (FreeCAD-facing, see docs.py).
+Only assemblies and drawings have their links synced: a part's links are left as they are on the server.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import api, links, model, sync
+
+LINKED_TYPES = ("assembly", "drawing")
+
+
+class Overviews:
+    """Design overviews fetched on demand, by id or by design number."""
+
+    def __init__(self, client: api.Client):
+        self.client = client
+        self._by_id: dict[int, model.DesignOverview] = {}
+        self._ids: dict[str, int] = {}
+
+    def by_id(self, design_id: int) -> model.DesignOverview:
+        if design_id not in self._by_id:
+            ov = model.DesignOverview.parse(self.client.staff_design_overview(design_id))
+            self._by_id[design_id] = ov
+            self._ids[ov.ref] = design_id
+        return self._by_id[design_id]
+
+    def by_ref(self, ref: str) -> model.DesignOverview:
+        if ref not in self._ids:
+            page = model.DesignPage.parse(self.client.staff_designs(ref, 0, 20))
+            hit = next((d for d in page.items if d.ref == ref), None)
+            if hit is None:
+                raise sync.SyncError(f"Design {ref} was not found on the server")
+            self._ids[ref] = hit.id
+        return self.by_id(self._ids[ref])
+
+    def component(self, design_ref: str, component_id: int) -> model.ComponentInfo:
+        comp = self.by_ref(design_ref).components.get(component_id)
+        if comp is None or comp.external:
+            raise sync.SyncError(f"Component {component_id} is no longer in {design_ref} on the server")
+        return comp
+
+
+@dataclass
+class SetItem:
+    path: Path
+    component: model.ComponentInfo
+    plan: sync.PushPlan
+    refs: list[links.Reference] | None = None   # None: links are not synced for this one
+    diff: links.LinkDiff | None = None
+    children: list[int] = field(default_factory=list)  # components of this set it links to that are pushed first
+
+    @property
+    def links_only(self) -> bool:
+        """The file is already on the open Draft but its links differ."""
+        t = self.plan.target
+        return bool(not self.plan.will_push and not self.plan.blocked and self.diff and not self.diff.same and t and t.status == 0)
+
+    @property
+    def active(self) -> bool:
+        return self.plan.will_push or self.links_only
+
+
+@dataclass
+class PushSet:
+    items: list[SetItem] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    names: dict[int, str] = field(default_factory=dict)  # component id -> number, for describing removed links
+
+    @property
+    def ready(self) -> bool:
+        return not self.problems and any(i.active for i in self.items)
+
+
+@dataclass
+class SetResult:
+    path: Path
+    component_ref: str
+    revision_ref: str
+    created_revision: bool
+    pushed_file: bool
+    links_synced: int | None
+
+
+def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Manifest, overviews: Overviews,
+             get_refs: Callable[[Path], list[links.Reference] | None]) -> PushSet:
+    result = PushSet()
+    done: set[int] = set()
+
+    def visit(path: Path, comp: model.ComponentInfo, stack: tuple[int, ...]) -> None:
+        if comp.id in done:
+            return
+        result.names.update({c.id: c.ref for c in overviews.by_ref(comp.design_ref).components.values()})
+        plan = sync.plan_push(comp, path)
+        refs = get_refs(path) if comp.type in LINKED_TYPES else None
+        wanted: list[links.WantedLink] = []
+        item = SetItem(path, comp, plan, refs)
+        if refs is not None:
+            wanted, unresolved = links.resolve(comp, refs, manifest, path)
+            for u in unresolved:
+                result.problems.append(f"{comp.ref} links to {Path(u).name}, which is not a DesignTrace file yet "
+                                       f"(add it to DesignTrace or pull it first)")
+            for w in wanted:
+                entry = manifest.entries[w.path]
+                child_file = manifest.workdir / w.path
+                if child_file.is_file() and sync.file_sha256(child_file) != entry.sha256:
+                    if w.child_component_id in stack + (comp.id,):
+                        result.problems.append(f"{comp.ref} and {w.child_ref} link to each other")
+                        continue
+                    visit(child_file, overviews.component(entry.design_ref, entry.component_id), stack + (comp.id,))
+                    item.children.append(w.child_component_id)
+            target = plan.target if plan.target is not None and plan.target.status == 0 else None
+            item.diff = links.diff(wanted, target.links if target else [])
+        if plan.blocked:
+            result.problems.append(f"{comp.ref}: {plan.blocked}")
+        done.add(comp.id)
+        result.items.append(item)
+
+    visit(Path(root_path), root, ())
+    return result
+
+
+def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, description: str = "", eco_id: int | None = None,
+                progress: Callable[[int, int, str], None] | None = None) -> list[SetResult]:
+    if pset.problems:
+        raise sync.SyncError(pset.problems[0])
+    todo = [i for i in pset.items if i.active]
+    out: list[SetResult] = []
+    for n, item in enumerate(todo):
+        if progress:
+            progress(n, len(todo), item.component.ref)
+        pushed = item.plan.will_push
+        if pushed:
+            res = sync.execute_push(item.plan, client, manifest, description, eco_id)
+            rev_id, rev_ref, created = res.revision_id, res.revision_ref, res.created_revision
+        else:
+            rev_id, rev_ref, created = item.plan.target.id, item.plan.target.ref, False
+        synced = None
+        if item.refs is not None:
+            wanted, unresolved = links.resolve(item.component, item.refs, manifest, item.path)  # pins of children pushed just now
+            if unresolved:
+                raise sync.SyncError(f"{item.component.ref} links to {Path(unresolved[0]).name}, which is not a DesignTrace file")
+            had = bool(item.plan.target and item.plan.target.status == 0 and item.plan.target.links)
+            if wanted or had:
+                client.sync_children(rev_id, links.payload(wanted))
+                synced = len(wanted)
+        out.append(SetResult(item.path, item.component.ref, rev_ref, created, pushed, synced))
+    if progress:
+        progress(len(todo), len(todo), "")
+    return out

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, binding, config, docs, model, sync
+from . import api, binding, config, docs, model, pushset, sync
 
 TYPES = [("Part", "part"), ("Assembly", "assembly"), ("Drawing", "drawing")]
 DRAWING_TYPES = [("Concept", "concept"), ("Proof", "proof"), ("TDS", "tds")]
@@ -181,33 +181,52 @@ def add_document(settings: config.Settings, parent, design_id: int | None = None
     return b
 
 
-class PushDialog(QtWidgets.QDialog):
-    def __init__(self, plan: sync.PushPlan, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(f"Push {plan.component.ref}")
-        if plan.target is not None:
-            what = f"Replace the file in Draft revision {plan.target.rev}."
+def describe_set(pset: pushset.PushSet) -> str:
+    """What a push will do, one block per file, children first."""
+    blocks = []
+    for item in pset.items:
+        if not item.active:
+            continue
+        plan = item.plan
+        if plan.will_push and plan.target is not None:
+            what = f"replace the file in Draft {plan.target.rev}"
+        elif plan.will_push:
+            what = "new Draft revision with the file"
         else:
-            what = "Create a new Draft revision and add the file to it."
+            what = "links only (the Draft already has the file)"
+        lines = [f"{item.component.ref}  {plan.path.name} ({model.human_size(plan.size)}): {what}"]
+        if item.diff is not None and not item.diff.same:
+            lines += ["    " + text for text in item.diff.lines(pset.names)]
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks)
+
+
+class PushDialog(QtWidgets.QDialog):
+    def __init__(self, pset: pushset.PushSet, parent=None):
+        super().__init__(parent)
+        root = pset.items[-1].component
+        self.setWindowTitle(f"Push {root.ref}")
+        summary = QtWidgets.QPlainTextEdit(describe_set(pset))
+        summary.setReadOnly(True)
         self.notes = QtWidgets.QPlainTextEdit()
-        self.notes.setFixedHeight(80)
+        self.notes.setFixedHeight(70)
         self.notes.setPlaceholderText("What changed (optional)")
-        self.notes.setEnabled(plan.target is None)
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel(f"{plan.component.ref}  {plan.component.label}\n{plan.path.name} ({model.human_size(plan.size)})\n{what}"))
-        if plan.target is None:
-            layout.addWidget(QtWidgets.QLabel("Change notes"))
+        layout.addWidget(QtWidgets.QLabel("This will:"))
+        layout.addWidget(summary)
+        if any(i.plan.new_revision for i in pset.items):
+            layout.addWidget(QtWidgets.QLabel("Change notes for the new revisions"))
             layout.addWidget(self.notes)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Push")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.setMinimumWidth(380)
+        self.setMinimumSize(460, 300)
 
 
-def push_document(settings: config.Settings, parent) -> sync.PushResult | None:
-    """Save the open document and push it as its component's source file."""
+def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | None:
+    """Save the open document (and the open documents it links to), then push it with the changed files it links to."""
     doc = docs.active_document()
     if doc is None:
         QtWidgets.QMessageBox.information(parent, "DesignTrace", "Open a document first.")
@@ -224,30 +243,34 @@ def push_document(settings: config.Settings, parent) -> sync.PushResult | None:
         return None
     try:
         path = docs.save(doc)
+        docs.save_linked_changes(doc)
     except (ValueError, RuntimeError, OSError) as exc:
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
         return None
-    overview = run_call(parent, client.staff_design_overview, b.design_id)
-    if overview is None:
+
+    def build():
+        overviews = pushset.Overviews(client)
+        component = overviews.by_id(b.design_id).components.get(b.component_id)
+        if component is None:
+            raise sync.SyncError(f"{b.component_ref} is no longer in {b.design_ref} on the server")
+        manifest = sync.Manifest.load(settings.work_folder, client.base_url)
+        return manifest, pushset.plan_set(path, component, manifest, overviews, docs.references_of_path)
+
+    built = run_call(parent, build)
+    if built is None:
         return None
-    component = model.DesignOverview.parse(overview).components.get(b.component_id)
-    if component is None:
-        QtWidgets.QMessageBox.warning(parent, "DesignTrace", f"{b.component_ref} is no longer in {b.design_ref} on the server.")
+    manifest, pset = built
+    if pset.problems:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", "Cannot push yet:\n\n" + "\n".join(pset.problems))
         return None
-    plan = run_call(parent, sync.plan_push, component, path)
-    if plan is None:
+    if not pset.ready:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push: {b.component_ref} and its links are already on the server.")
         return None
-    if plan.blocked:
-        QtWidgets.QMessageBox.warning(parent, "DesignTrace", plan.blocked)
-        return None
-    if plan.unchanged:
-        QtWidgets.QMessageBox.information(parent, "DesignTrace", plan.unchanged)
-        return None
-    dlg = PushDialog(plan, parent)
+    dlg = PushDialog(pset, parent)
     if not dlg.exec():
         return None
-    manifest = sync.Manifest.load(settings.work_folder, client.base_url)
-    result = run_call(parent, sync.execute_push, plan, client, manifest, dlg.notes.toPlainText().strip())
-    if result is not None:
-        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Pushed {plan.path.name} to {result.revision_ref}.")
-    return result
+    results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip())
+    if results is not None:
+        done = "\n".join(f"{r.component_ref} -> {r.revision_ref}" + (f" ({r.links_synced} links)" if r.links_synced is not None else "") for r in results)
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Pushed:\n{done}")
+    return results

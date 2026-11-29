@@ -61,6 +61,20 @@ the design, component and revision write rights.
   file; there is no conflict check. A revision that is In review is refused until it is back in Draft.
   Nothing is sent when the server already has exactly this file.
 
+### Assemblies and drawings
+
+Push also looks at the files an assembly or drawing links to (the built-in Assembly workbench's links, and the
+sources of TechDraw views) and keeps DesignTrace's links in step with them, `Uses` with a quantity from an assembly, `Depicts` from a drawing,
+`References` for anything else:
+
+- Every file it links to must be a DesignTrace component in your work folder (added, or pulled). Otherwise the push stops and names the file.
+- A linked file that changed since it was pulled or pushed is pushed first, so parts go before the assemblies that use them,
+  and the assembly's links pin the revisions just pushed. Open documents that were changed are saved first.
+- The links of the Draft are replaced by what FreeCAD says, and the dialog lists what is added, changed or removed.
+  A part's links are never touched, and no revision is created just to change links.
+- DesignTrace decides what is allowed (a revision cannot be sent for review while a child is still a Draft, and so on);
+  its message is shown as it is.
+
 One FreeCAD file is one component. Uploads are base64 in JSON, so the server's PHP upload limits apply.
 
 ## Settings and the API key

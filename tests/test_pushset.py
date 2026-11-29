@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import hashlib
+import tempfile
+import unittest
+from pathlib import Path
+
+from designtrace_fc import links, model, pushset, sync
+from tests.test_sync import comp, f, link, rev
+
+R = links.Reference
+sha = lambda b: hashlib.sha256(b).hexdigest()
+
+
+class FakeClient:
+    """Stands in for api.Client: keeps what was sent, answers like the staff endpoints."""
+
+    def __init__(self, overviews):
+        self.ov, self.calls, self.next_rev = overviews, [], 600
+
+    def staff_design_overview(self, design_id):
+        return self.ov[design_id]
+
+    def staff_designs(self, q="", page=0, limit=50, **kw):
+        items = [{"id": i, "ref": o["ref"], "label": o["label"], "status": "active", "customer": "", "parts": 0, "assemblies": 0,
+                  "drawings": 0, "needs": {}, "needs_action": False} for i, o in self.ov.items() if q in o["ref"]]
+        return {"total": len(items), "page": 0, "limit": limit, "items": items}
+
+    def create_revision(self, component_id, eco_id=None, description=""):
+        self.next_rev += 1
+        self.calls.append(("create_revision", component_id, description))
+        return {"id": self.next_rev, "ref": f"C{component_id}-N", "rev": "N"}
+
+    def upload_revision_file(self, revision_id, path, role=""):
+        data = Path(path).read_bytes()
+        self.calls.append(("upload", revision_id, Path(path).name))
+        return {"file_id": revision_id, "filename": Path(path).name, "sha256": sha(data), "filesize": len(data)}
+
+    def sync_children(self, revision_id, children):
+        self.calls.append(("sync", revision_id, children))
+        return {}
+
+
+def ov(id, ref, comps):
+    return {"id": id, "ref": ref, "label": ref, "roots": [], "tree": comps}
+
+
+class PushSetTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self.tmp.name)
+        (self.work / "DSN-0001").mkdir()
+        self.m = sync.Manifest(self.work, "https://d")
+        self.files = {}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def local(self, name, data, cid, ref, rev_id, pushed=None):
+        """A local file; the manifest says `pushed` (default: same bytes) was last pushed."""
+        p = self.work / "DSN-0001" / name
+        p.write_bytes(data)
+        rel = f"DSN-0001/{name}"
+        self.m.entries[rel] = sync.ManifestEntry(rel, "DSN-0001", cid, ref, rev_id, "A", 1, sha(data if pushed is None else pushed), len(data))
+        return p
+
+    def build(self, asm_status=0, part_status=2, part_changed=True, asm_links=()):
+        part_data = b"part v2" if part_changed else b"part v1"
+        self.part = self.local("PRT-0001-a.FCStd", part_data, 11, "PRT-0001", 110, pushed=b"part v1")
+        self.asm = self.local("ASM-0001-top.FCStd", b"asm v2", 10, "ASM-0001", 100, pushed=b"asm v1")
+        asm_rev = rev(100, "A", [f(1, "ASM-0001-top.FCStd", b"asm v1")], list(asm_links), status=asm_status, current=asm_status == 2)
+        part_rev = rev(110, "A", [f(2, "PRT-0001-a.FCStd", b"part v1")], status=part_status, current=part_status == 2)
+        self.client = FakeClient({1: ov(1, "DSN-0001", [comp(10, "ASM-0001", "assembly", [asm_rev]), comp(11, "PRT-0001", "part", [part_rev])])})
+        self.ovs = pushset.Overviews(self.client)
+        self.root = self.ovs.component("DSN-0001", 10)
+        self.refs = lambda path: [R(str(self.part))] if path == self.asm else []
+
+    def plan(self):
+        return pushset.plan_set(self.asm, self.root, self.m, self.ovs, lambda p: self.refs(Path(p)))
+
+    def test_changed_child_goes_first_then_links_are_pinned_to_its_new_revision(self):
+        self.build()
+        pset = self.plan()
+        self.assertEqual([i.component.ref for i in pset.items], ["PRT-0001", "ASM-0001"])
+        self.assertEqual(pset.items[1].children, [11])
+        self.assertTrue(pset.ready)
+        results = pushset.execute_set(pset, self.client, self.m, "notes")
+        self.assertEqual([c[0] for c in self.client.calls], ["create_revision", "upload", "upload", "sync"])
+        kind, rev_id, children = self.client.calls[-1]
+        self.assertEqual(rev_id, 100)  # the assembly's own open Draft
+        self.assertEqual(children, [{"child_revision_id": 601, "type": "uses", "qty": 1.0}])
+        self.assertEqual([(r.component_ref, r.created_revision, r.pushed_file, r.links_synced) for r in results],
+                         [("PRT-0001", True, True, None), ("ASM-0001", False, True, 1)])
+
+    def test_unchanged_child_is_not_pushed_and_is_pinned_where_it_was(self):
+        self.build(part_changed=False)
+        pset = self.plan()
+        self.assertEqual([i.component.ref for i in pset.items], ["ASM-0001"])
+        pushset.execute_set(pset, self.client, self.m)
+        self.assertEqual(self.client.calls[-1][2], [{"child_revision_id": 110, "type": "uses", "qty": 1.0}])
+
+    def test_links_only_when_the_file_is_already_on_the_draft(self):
+        self.build(part_changed=False)
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)  # same bytes as the Draft has
+        pset = self.plan()
+        item = pset.items[0]
+        self.assertTrue(item.links_only and pset.ready)
+        pushset.execute_set(pset, self.client, self.m)
+        self.assertEqual([c[0] for c in self.client.calls], ["sync"])
+
+    def test_nothing_to_do_when_file_and_links_match(self):
+        self.build(part_changed=False, asm_links=[link(1, 110, 11)])
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
+        pset = self.plan()
+        self.assertFalse(pset.ready)
+
+    def test_removed_reference_removes_the_link(self):
+        self.build(part_changed=False, asm_links=[link(1, 110, 11), link(2, 130, 13)])
+        pset = self.plan()
+        self.assertEqual([l.child_component_id for l in pset.items[0].diff.remove], [13])
+        pushset.execute_set(pset, self.client, self.m)
+        self.assertEqual([c["child_revision_id"] for c in self.client.calls[-1][2]], [110])
+
+    def test_problems_block_everything(self):
+        self.build()
+        self.refs = lambda path: [R(str(self.part)), R(str(self.work / "stray.FCStd"))] if path == self.asm else []
+        pset = self.plan()
+        self.assertFalse(pset.ready)
+        self.assertIn("stray.FCStd", pset.problems[0])
+        with self.assertRaises(sync.SyncError):
+            pushset.execute_set(pset, self.client, self.m)
+        self.assertEqual(self.client.calls, [])
+
+    def test_a_child_in_review_blocks(self):
+        self.build(part_status=1)
+        pset = self.plan()
+        self.assertTrue(any("In review" in p for p in pset.problems))
+
+    def test_parts_do_not_sync_links(self):
+        self.build()
+        calls = []
+        pset = pushset.plan_set(self.part, self.ovs.component("DSN-0001", 11), self.m, self.ovs, lambda p: calls.append(p) or [])
+        self.assertEqual(calls, [])
+        self.assertIsNone(pset.items[0].refs)
+
+    def test_cycle_is_reported(self):
+        self.build()
+        self.refs = lambda path: [R(str(self.part))] if path == self.asm else [R(str(self.asm))]
+        # make the part an assembly-like parent so its refs are read
+        self.root = self.ovs.component("DSN-0001", 10)
+        self.client.ov[1]["tree"][1]["type"] = "assembly"
+        self.ovs = pushset.Overviews(self.client)
+        pset = pushset.plan_set(self.asm, self.ovs.component("DSN-0001", 10), self.m, self.ovs, lambda p: self.refs(Path(p)))
+        self.assertTrue(any("link to each other" in p for p in pset.problems))
+
+
+if __name__ == "__main__":
+    unittest.main()

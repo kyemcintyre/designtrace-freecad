@@ -119,9 +119,9 @@ class PushCommand:
     def Activated(self):
         from . import ui_create
 
-        result = ui_create.push_document(_settings(), FreeCADGui.getMainWindow())
-        if result is not None:
-            _message(f"pushed to {result.revision_ref}")
+        results = ui_create.push_document(_settings(), FreeCADGui.getMainWindow())
+        if results:
+            _message("pushed " + ", ".join(f"{r.component_ref} -> {r.revision_ref}" for r in results))
 
 
 def register():

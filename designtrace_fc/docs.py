@@ -54,3 +54,79 @@ def save_as(doc, path: str | Path) -> str:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     doc.saveAs(str(path))
     return doc.FileName
+
+
+# -- links to other files --------------------------------------------------------------------------
+
+
+def _external_file(obj, doc) -> str | None:
+    """The file of the document `obj` lives in, when that is another document."""
+    other = getattr(obj, "Document", None)
+    if other is None or other.Name == doc.Name or not other.FileName:
+        return None
+    return other.FileName
+
+
+def _follow(obj):
+    """The object an App::Link points at (itself for anything else)."""
+    linked = getattr(obj, "LinkedObject", None) if obj.TypeId.startswith("App::Link") else None
+    return linked if linked is not None and hasattr(linked, "Document") else obj
+
+
+def references(doc):
+    """The other files this document links to: App::Links (assemblies), the sources of TechDraw views, other external objects."""
+    from .links import LINK, OTHER, VIEW, Reference
+
+    refs: list[Reference] = []
+    for obj in doc.Objects:
+        tid = obj.TypeId
+        if tid.startswith("App::Link"):
+            path = _external_file(_follow(obj), doc)
+            if path:
+                count = int(getattr(obj, "ElementCount", 0) or 0)
+                refs.append(Reference(path, LINK, max(1, count)))
+        elif tid.startswith("TechDraw::DrawView"):
+            for prop in ("Source", "XSource"):
+                for src in getattr(obj, prop, None) or []:
+                    path = _external_file(_follow(src), doc)
+                    if path:
+                        refs.append(Reference(path, VIEW))
+        elif tid.startswith("TechDraw::"):
+            continue
+        else:
+            for dep in getattr(obj, "OutList", None) or []:
+                path = _external_file(dep, doc)
+                if path:
+                    refs.append(Reference(path, OTHER))
+    return refs
+
+
+def loaded_document(path: str | Path):
+    """The open document that is this file, or None."""
+    want = Path(path).resolve()
+    for d in _app().listDocuments().values():
+        if d.FileName and Path(d.FileName).resolve() == want:
+            return d
+    return None
+
+
+def references_of_path(path: str | Path):
+    """References of an open document, None when the file is not open (its links cannot be read without opening it)."""
+    doc = loaded_document(path)
+    return None if doc is None else references(doc)
+
+
+def save_linked_changes(doc) -> list[str]:
+    """Save every open document this one links to (directly or not) that has unsaved changes; returns their file names."""
+    saved, seen, todo = [], {doc.Name}, [doc]
+    while todo:
+        for ref in references(todo.pop()):
+            other = loaded_document(ref.path)
+            if other is None or other.Name in seen:
+                continue
+            seen.add(other.Name)
+            todo.append(other)
+            if has_unsaved_changes(other):
+                other.save()
+                saved.append(other.FileName)
+    return saved
