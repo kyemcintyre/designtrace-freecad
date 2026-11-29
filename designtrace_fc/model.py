@@ -45,6 +45,23 @@ class FileInfo:
 
 
 @dataclass
+class LinkInfo:
+    """A link from a revision to the exact child revision it pins."""
+
+    id: int
+    child_revision_id: int
+    child_component_id: int
+    type: str
+    qty: float | None
+
+    @classmethod
+    def parse(cls, d: dict[str, Any]) -> "LinkInfo":
+        qty = d.get("qty")
+        return cls(int(d["id"]), int(d["child_revision_id"]), int(d["child_component_id"]),
+                   str(d.get("type", "references")), None if qty is None else float(qty))
+
+
+@dataclass
 class RevisionInfo:
     id: int
     rev: str
@@ -54,6 +71,7 @@ class RevisionInfo:
     is_delivered: bool
     date_release: int | None
     files: list[FileInfo] = field(default_factory=list)
+    links: list[LinkInfo] = field(default_factory=list)
 
     @property
     def status_label(self) -> str:
@@ -79,7 +97,8 @@ class RevisionInfo:
     def parse(cls, d: dict[str, Any]) -> "RevisionInfo":
         return cls(int(d["id"]), str(d.get("rev", "")), str(d.get("ref", "")), int(d.get("status") or 0),
                    bool(d.get("is_current")), bool(d.get("is_delivered")), d.get("date_release") or None,
-                   [FileInfo.parse(f) for f in d.get("files") or []])
+                   [FileInfo.parse(f) for f in d.get("files") or []],
+                   [LinkInfo.parse(x) for x in d.get("links") or []])
 
 
 @dataclass
@@ -124,6 +143,13 @@ class ComponentInfo:
     @property
     def latest(self) -> RevisionInfo | None:
         return self.revisions[-1] if self.revisions else None
+
+    def default_revision(self) -> RevisionInfo | None:
+        """What to work on: the open (Draft or In review) revision, else the latest released one, else the newest."""
+        return self.open_revision or self.current or self.latest
+
+    def revision(self, revision_id: int) -> RevisionInfo | None:
+        return next((r for r in self.revisions if r.id == revision_id), None)
 
     @property
     def badges(self) -> list[str]:

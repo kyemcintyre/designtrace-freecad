@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from PySide import QtCore, QtGui, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, config, model
+from . import api, config, model, sync
 
 ITEM_DATA = QtCore.Qt.ItemDataRole.UserRole
+ITEM_KIND = QtCore.Qt.ItemDataRole.UserRole + 1  # "component" or "revision"
+ITEM_COMPONENT = QtCore.Qt.ItemDataRole.UserRole + 2  # a revision item's component id
 PAGE_SIZE = 50
 
 
@@ -54,10 +56,21 @@ class BrowserPanel(QtWidgets.QWidget):
         self.component_tree = QtWidgets.QTreeWidget()
         self.component_tree.setHeaderLabels(["Component", "Type", "State"])
         self.component_tree.setAlternatingRowColors(True)
+        self.component_tree.itemSelectionChanged.connect(self.update_buttons)
+        self.pull_button = QtWidgets.QPushButton("Pull && open")
+        self.pull_button.setToolTip("Download the selected component or revision, and everything it pins, and open it")
+        self.pull_button.clicked.connect(self.pull_selected)
+        self.pull_button.setEnabled(False)
+        bottom_box = QtWidgets.QWidget()
+        bottom_layout = QtWidgets.QVBoxLayout(bottom_box)
+        bottom_layout.setContentsMargins(0, 0, 0, 0)
+        bottom_layout.addWidget(self.component_tree)
+        bottom_layout.addWidget(self.pull_button)
+        self._overview: model.DesignOverview | None = None
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         splitter.addWidget(top_box)
-        splitter.addWidget(self.component_tree)
+        splitter.addWidget(bottom_box)
         splitter.setStretchFactor(1, 2)
 
         self.status = QtWidgets.QLabel()
@@ -123,6 +136,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self._designs = []
         self.design_tree.clear()
         self.component_tree.clear()
+        self._overview = None
         self.more_button.hide()
         self._load_page()
 
@@ -149,6 +163,7 @@ class BrowserPanel(QtWidgets.QWidget):
     def design_selected(self) -> None:
         items = self.design_tree.selectedItems()
         self.component_tree.clear()
+        self._overview = None
         if not items:
             return
         client = self._client()
@@ -160,6 +175,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self.show_overview(model.DesignOverview.parse(raw))
 
     def show_overview(self, overview: model.DesignOverview) -> None:
+        self._overview = overview
         stack: list[QtWidgets.QTreeWidgetItem] = []
         count = 0
         for depth, comp, link in overview.walk():
@@ -182,6 +198,7 @@ class BrowserPanel(QtWidgets.QWidget):
         title = f"{link}: {comp.title}" if link else comp.title
         item = QtWidgets.QTreeWidgetItem([title, comp.type_label, ", ".join(comp.badges)])
         item.setData(0, ITEM_DATA, comp.id)
+        item.setData(0, ITEM_KIND, "component")
         if comp.external:
             font = item.font(0)
             font.setItalic(True)
@@ -193,7 +210,114 @@ class BrowserPanel(QtWidgets.QWidget):
         for rev in reversed(comp.revisions):
             rev_item = QtWidgets.QTreeWidgetItem([f"Rev {rev.rev}", "revision", ", ".join(rev.badges)])
             rev_item.setData(0, ITEM_DATA, rev.id)
+            rev_item.setData(0, ITEM_KIND, "revision")
+            rev_item.setData(0, ITEM_COMPONENT, comp.id)
             for f in rev.files:
                 rev_item.addChild(QtWidgets.QTreeWidgetItem([f.filename, f.role_label, model.human_size(f.size)]))
             item.addChild(rev_item)
         return item
+
+    # -- pull ---------------------------------------------------------------------------------
+
+    def update_buttons(self) -> None:
+        items = self.component_tree.selectedItems()
+        self.pull_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision"))
+
+    def _selection(self) -> tuple[int, int | None] | None:
+        """(component id, revision id or None for the default one) of the selected row."""
+        items = self.component_tree.selectedItems()
+        if not items:
+            return None
+        item = items[0]
+        if item.data(0, ITEM_KIND) == "revision":
+            return int(item.data(0, ITEM_COMPONENT)), int(item.data(0, ITEM_DATA))
+        if item.data(0, ITEM_KIND) == "component":
+            return int(item.data(0, ITEM_DATA)), None
+        return None
+
+    @staticmethod
+    def _open_files() -> dict[str, str]:
+        """Files of the documents open in FreeCAD: normalised path -> document label."""
+        import os
+
+        import FreeCAD
+
+        return {os.path.normcase(os.path.realpath(d.FileName)): d.Label for d in FreeCAD.listDocuments().values() if d.FileName}
+
+    def pull_selected(self) -> None:
+        import os
+
+        picked = self._selection()
+        client = self._client()
+        if picked is None or client is None or self._overview is None:
+            return
+        try:
+            manifest = sync.Manifest.load(self.settings.work_folder, client.base_url)
+            plan = sync.plan_pull(self._overview, picked[0], picked[1], self.settings.work_folder, manifest)
+        except sync.SyncError as exc:
+            self.say(str(exc), error=True)
+            return
+        if not plan.of(sync.DOWNLOAD, sync.CURRENT, sync.CONFLICT):
+            self.say("Nothing to pull: " + "; ".join(i.reason for i in plan.items) if plan.items else "Nothing to pull", error=True)
+            return
+        replace = False
+        if plan.conflicts:
+            box = QtWidgets.QMessageBox(self)
+            box.setIcon(QtWidgets.QMessageBox.Icon.Warning)
+            box.setWindowTitle("DesignTrace")
+            box.setText("These files here differ from the server's:")
+            box.setInformativeText("\n".join(f"{i.path.name}: {i.reason}" for i in plan.conflicts))
+            replace_button = box.addButton("Replace (keep my copy as a backup)", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("Skip these files", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+            cancel = box.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
+            box.exec()
+            if box.clickedButton() is cancel:
+                return
+            replace = box.clickedButton() is replace_button
+        writing = [i.path for i in plan.downloads] + ([i.path for i in plan.conflicts if i.replaceable] if replace else [])
+        try:
+            open_now = self._open_files()
+        except ImportError:
+            open_now = {}
+        busy = [open_now[os.path.normcase(os.path.realpath(p))] for p in writing if os.path.normcase(os.path.realpath(p)) in open_now]
+        if busy:
+            QtWidgets.QMessageBox.warning(self, "DesignTrace", "Close these documents first, then pull again:\n" + "\n".join(busy))
+            return
+        self._run_pull(plan, client, manifest, replace)
+
+    def _run_pull(self, plan: sync.PullPlan, client: api.Client, manifest: sync.Manifest, replace: bool) -> None:
+        progress = QtWidgets.QProgressDialog("Pulling...", "", 0, max(1, len(plan.downloads) + len(plan.conflicts)), self)
+        progress.setCancelButton(None)
+        progress.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        progress.show()
+
+        def tick(done: int, total: int, name: str) -> None:
+            progress.setMaximum(max(1, total))
+            progress.setValue(done)
+            progress.setLabelText(f"Pulling {name}" if name else "Done")
+            QtWidgets.QApplication.processEvents()
+
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            result = sync.execute_pull(plan, client, manifest, replace_conflicts=replace, progress=tick)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+            progress.close()
+        lines = [f"{len(result.downloaded)} downloaded, {len(result.current)} already up to date"]
+        if result.replaced:
+            lines.append(f"{len(result.replaced)} replaced (your versions kept as .local-* backups)")
+        if result.skipped:
+            lines.append(f"{len(result.skipped)} skipped: " + ", ".join(i.path.name for i in result.skipped if i.path))
+        if plan.of(sync.NO_SOURCE):
+            lines.append("No source file on: " + ", ".join(i.component.ref for i in plan.of(sync.NO_SOURCE)))
+        lines += [f"{i.file.filename if i.file else i.component.ref}: {msg}" for i, msg in result.errors]
+        lines += [f"{i.component.ref}: {i.reason}" for i in plan.problems]
+        self.say("\n".join(lines), error=not result.ok)
+        roots = plan.root_paths()
+        if roots and result.ok and roots[0].exists():
+            try:
+                import FreeCAD
+
+                FreeCAD.openDocument(str(roots[0]))
+            except ImportError:
+                pass

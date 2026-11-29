@@ -5,8 +5,8 @@ Dolibarr module for design revisions and dependencies. Planned: browse designs, 
 files, create designs, parts and assemblies, keep links between files in step, and submit
 revisions for review.
 
-> **Status:** early development. So far: the workbench, settings, a connection test and a read-only
-> design browser.
+> **Status:** early development. So far: the workbench, settings, a connection test, a design
+> browser and pull (download and open).
 
 ## Requirements
 
@@ -27,8 +27,24 @@ Open user config folder**, then `Mod/`), restart FreeCAD and pick the **DesignTr
 customer or part number). Pick one to see its component tree: assemblies and drawings with the
 parts they use or depict, each with its revisions and files. Badges show the open or current
 revision and its status, **Needs update** flags, and components that belong to another design
-(*external*, in italics). It needs the `flag` field on the design overview, which is in DesignTrace
-branch `feat/cad-plugin-write-api`.
+(*external*, in italics). It needs the `flag` field and the revision `links` on the design overview,
+which are in DesignTrace branch `feat/cad-plugin-write-api`.
+
+## Pulling and opening
+
+Select a component (or one of its revisions) in the browser and press **Pull & open**. It downloads the
+source file of that revision (by default the open Draft, else the latest released one) and of
+everything it pins: an assembly's parts, a drawing's model, at the exact revisions the links name.
+Every file is checked against its SHA-256, then the top file opens in FreeCAD.
+
+Files go to `<work folder>/<DSN>/<file name>`, one flat folder per design, so FreeCAD's relative links
+between files keep working. A part that belongs to another design sits in that design's folder next to
+yours. The work folder is set in Settings (default `~/DesignTrace`); it remembers what it pulled in
+`.designtrace/manifest.json`.
+
+If a file here differs from the server's it is shown as a conflict: you can replace it (your copy is kept
+as `<name>.local-<time>`) or skip it. Documents that are open in FreeCAD are never overwritten: close them
+first.
 
 ## Settings and the API key
 

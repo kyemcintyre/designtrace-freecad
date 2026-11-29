@@ -106,6 +106,18 @@ class Settings:
     def url(self, value: str) -> None:
         self.store.set_string("ServerUrl", normalise_url(value) if value.strip() else "")
 
+    # -- work folder -------------------------------------------------------------------------
+
+    @property
+    def work_folder(self) -> str:
+        """Where designs are pulled to: one folder per design, DSN-0001/..., under this."""
+        return self.store.get_string("WorkFolder", "") or os.path.join(os.path.expanduser("~"), "DesignTrace")
+
+    @work_folder.setter
+    def work_folder(self, value: str) -> None:
+        value = value.strip()
+        self.store.set_string("WorkFolder", os.path.abspath(os.path.expanduser(value)) if value else "")
+
     # -- API key -----------------------------------------------------------------------------
 
     @property

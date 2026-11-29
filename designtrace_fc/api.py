@@ -7,11 +7,14 @@ verified; plain http is only accepted for localhost, because the API key travels
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from . import __version__
@@ -135,6 +138,44 @@ class Client:
 
     def delete(self, path: str) -> Any:
         return self.request("DELETE", path)
+
+    def download_file(self, file_id: int, dest: str | Path, expected_sha256: str = "") -> str:
+        """Stream GET staff/files/{id}/content to `dest` and return its SHA-256.
+
+        The file is written to `<dest>.part` and only moved into place when its SHA-256 matches both the
+        server's header and `expected_sha256` (when given); otherwise nothing is left behind.
+        """
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        part = dest.with_name(dest.name + ".part")
+        headers = {"DOLAPIKEY": self.api_key, "Accept": "*/*", "User-Agent": f"designtrace-freecad/{__version__}"}
+        req = urllib.request.Request(self._url(f"designtrace/staff/files/{int(file_id)}/content"), headers=headers, method="GET")
+        try:
+            digest = hashlib.sha256()
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                announced = (resp.headers.get("X-Content-SHA256") or "").strip().lower()
+                with open(part, "wb") as out:
+                    for chunk in iter(lambda: resp.read(1 << 16), b""):
+                        digest.update(chunk)
+                        out.write(chunk)
+            sha = digest.hexdigest()
+            if announced and sha != announced:
+                raise ApiError(0, f"The download was corrupted (SHA-256 does not match the server's header): {dest.name}")
+            if expected_sha256 and sha != expected_sha256.strip().lower():
+                raise ApiError(0, f"The file differs from the server's record (SHA-256 mismatch): {dest.name}")
+            os.replace(part, dest)
+            return sha
+        except urllib.error.HTTPError as exc:
+            raise self._error_from_http(exc) from None
+        except urllib.error.URLError as exc:
+            raise ApiError(0, f"Cannot reach the server: {exc.reason}") from None
+        except (TimeoutError, OSError) as exc:
+            raise ApiError(0, f"Download failed: {exc}") from None
+        finally:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
 
     # -- designs (staff endpoints) ----------------------------------------------------------
 

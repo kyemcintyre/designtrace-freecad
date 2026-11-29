@@ -17,6 +17,12 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.url_edit = QtWidgets.QLineEdit(self.settings.url)
         self.url_edit.setPlaceholderText("https://dolibarr.example.com")
+        self.folder_edit = QtWidgets.QLineEdit(self.settings.work_folder)
+        browse = QtWidgets.QPushButton("Browse...")
+        browse.clicked.connect(self.browse_folder)
+        folder_row = QtWidgets.QHBoxLayout()
+        folder_row.addWidget(self.folder_edit, 1)
+        folder_row.addWidget(browse)
         self.key_edit = QtWidgets.QLineEdit()
         self.key_edit.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
         self.key_note = QtWidgets.QLabel()
@@ -29,6 +35,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         form = QtWidgets.QFormLayout()
         form.addRow("Server address", self.url_edit)
+        form.addRow("Work folder", folder_row)
         form.addRow("API key", self.key_edit)
         form.addRow("", self.key_note)
         form.addRow("", self.plain_check)
@@ -46,6 +53,11 @@ class SettingsDialog(QtWidgets.QDialog):
         layout.addWidget(buttons)
         self.refresh_key_note()
 
+    def browse_folder(self) -> None:
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Work folder", self.folder_edit.text())
+        if folder:
+            self.folder_edit.setText(folder)
+
     def refresh_key_note(self) -> None:
         source = self.settings.key_source()
         text = {
@@ -59,6 +71,7 @@ class SettingsDialog(QtWidgets.QDialog):
     def _apply_inputs(self) -> str:
         """Save the address and option, and the key if one was typed. Returns where a typed key went."""
         self.settings.url = self.url_edit.text()
+        self.settings.work_folder = self.folder_edit.text()
         self.settings.plaintext_allowed = self.plain_check.isChecked()
         typed = self.key_edit.text().strip()
         return self.settings.set_api_key(typed) if typed else ""
