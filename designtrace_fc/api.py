@@ -25,6 +25,16 @@ LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_TIMEOUT = 30
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: Python would resend the DOLAPIKEY header to wherever it points (another host, or plain http)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class ApiError(Exception):
     """The server answered with an error, or could not be reached (code 0)."""
 
@@ -102,7 +112,7 @@ class Client:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self._url(path, query), data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with _OPENER.open(req, timeout=self.timeout) as resp:
                 raw = resp.read()
         except urllib.error.HTTPError as exc:
             raise self._error_from_http(exc) from None
@@ -119,6 +129,18 @@ class Client:
 
     @staticmethod
     def _error_from_http(exc: urllib.error.HTTPError) -> ApiError:
+        try:
+            return Client._describe_http_error(exc)
+        finally:
+            exc.close()
+
+    @staticmethod
+    def _describe_http_error(exc: urllib.error.HTTPError) -> ApiError:
+        if exc.code in (301, 302, 303, 307, 308):
+            where = exc.headers.get("Location", "") if exc.headers else ""
+            return ApiError(exc.code, "The server redirected the request" + (f" to {where}" if where else "") +
+                            ". Redirects are not followed because they would carry your API key along; "
+                            "enter the address it redirects to in Settings.")
         message = exc.reason or "Error"
         try:
             payload = json.loads(exc.read().decode("utf-8"))
@@ -153,7 +175,7 @@ class Client:
         req = urllib.request.Request(self._url(f"designtrace/staff/files/{int(file_id)}/content"), headers=headers, method="GET")
         try:
             digest = hashlib.sha256()
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with _OPENER.open(req, timeout=self.timeout) as resp:
                 announced = (resp.headers.get("X-Content-SHA256") or "").strip().lower()
                 with open(part, "wb") as out:
                     for chunk in iter(lambda: resp.read(1 << 16), b""):
@@ -192,27 +214,35 @@ class Client:
 
     # -- writing (staff endpoints; needs the DesignTrace write endpoints) ---------------------
 
+    @staticmethod
+    def _need(reply: Any, *keys: str) -> dict[str, Any]:
+        """The reply, checked to be an object holding `keys`; a reply from another DesignTrace version may not."""
+        if not isinstance(reply, dict) or any(k not in reply for k in keys):
+            missing = ", ".join(k for k in keys if not isinstance(reply, dict) or k not in reply)
+            raise ApiError(0, f"The server's reply has no {missing} (a different DesignTrace version?)")
+        return reply
+
     def create_design(self, label: str, description: str = "", ownership: str = "workshop") -> dict[str, Any]:
-        return self.post("designtrace/staff/designs", {"label": label, "description": description, "ownership": ownership})
+        return self._need(self.post("designtrace/staff/designs", {"label": label, "description": description, "ownership": ownership}), "id", "ref")
 
     def create_component(self, design_id: int, type: str, label: str = "", drawing_type: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"type": type, "label": label}
         if drawing_type:
             body["drawing_type"] = drawing_type
-        return self.post(f"designtrace/staff/designs/{int(design_id)}/components", body)
+        return self._need(self.post(f"designtrace/staff/designs/{int(design_id)}/components", body), "id", "ref")
 
     def create_revision(self, component_id: int, eco_id: int | None = None, description: str = "") -> dict[str, Any]:
         body: dict[str, Any] = {"description": description}
         if eco_id:
             body["eco_id"] = int(eco_id)
-        return self.post(f"designtrace/staff/components/{int(component_id)}/revisions", body)
+        return self._need(self.post(f"designtrace/staff/components/{int(component_id)}/revisions", body), "id", "ref")
 
     def upload_revision_file(self, revision_id: int, path: str | Path, role: str = "") -> dict[str, Any]:
         """POST staff/revisions/{id}/files: the file goes up base64 in JSON (the whole file is held in memory)."""
         path = Path(path)
         content = base64.b64encode(path.read_bytes()).decode("ascii")
-        return self.post(f"designtrace/staff/revisions/{int(revision_id)}/files",
-                         {"filename": path.name, "filecontent": content, "role": role})
+        return self._need(self.post(f"designtrace/staff/revisions/{int(revision_id)}/files",
+                                    {"filename": path.name, "filecontent": content, "role": role}), "file_id", "filename", "sha256")
 
     def delete_revision_file(self, file_id: int) -> Any:
         return self.delete(f"designtrace/staff/files/{int(file_id)}")

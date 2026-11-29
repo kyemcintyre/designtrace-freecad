@@ -8,12 +8,27 @@ from __future__ import annotations
 
 from PySide import QtCore, QtGui, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, config, model, status, sync
+import functools
+
+from . import api, config, errors, model, status, sync
 
 ITEM_DATA = QtCore.Qt.ItemDataRole.UserRole
 ITEM_KIND = QtCore.Qt.ItemDataRole.UserRole + 1  # "component" or "revision"
 ITEM_COMPONENT = QtCore.Qt.ItemDataRole.UserRole + 2  # a revision item's component id
 PAGE_SIZE = 50
+
+
+def _guarded(method):
+    """A slot never raises into Qt: whatever goes wrong is said in the panel (the unexpected ones are also logged)."""
+    @functools.wraps(method)
+    def wrapper(self):  # only self: Qt's clicked(bool) must not pass its flag on to slots that take nothing
+        try:
+            return method(self)
+        except Exception as exc:
+            errors.log_unexpected(exc)
+            self.say(errors.describe(exc), error=True)
+            return None
+    return wrapper
 
 
 class BrowserPanel(QtWidgets.QWidget):
@@ -145,9 +160,11 @@ class BrowserPanel(QtWidgets.QWidget):
         if SettingsDialog(self.settings, self).exec():
             self.refresh()
 
+    @_guarded
     def refresh(self) -> None:
         self.reload_designs()
 
+    @_guarded
     def reload_designs(self) -> None:
         self._query = self.search.text().strip()
         self._page = 0
@@ -158,6 +175,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self.more_button.hide()
         self._load_page()
 
+    @_guarded
     def load_more(self) -> None:
         self._page += 1
         self._load_page()
@@ -178,6 +196,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self.more_button.setVisible(page.has_more)
         self.say(f"{len(self._designs)} of {page.total} designs")
 
+    @_guarded
     def design_selected(self) -> None:
         items = self.design_tree.selectedItems()
         self.component_tree.clear()
@@ -195,6 +214,8 @@ class BrowserPanel(QtWidgets.QWidget):
     def show_overview(self, overview: model.DesignOverview) -> None:
         self._overview = overview
         self._manifest = self._load_manifest()
+        if overview.too_old:
+            self.say(model.OLD_SERVER_MESSAGE, error=True)
         stack: list[QtWidgets.QTreeWidgetItem] = []
         count = 0
         for depth, comp, link in overview.walk():
@@ -211,7 +232,8 @@ class BrowserPanel(QtWidgets.QWidget):
         self.component_tree.expandAll()
         for col in range(4):
             self.component_tree.resizeColumnToContents(col)
-        self.say(f"{overview.ref}: {count} components")
+        if not overview.too_old:
+            self.say(f"{overview.ref}: {count} components")
 
     def _component_item(self, comp: model.ComponentInfo, link: str) -> QtWidgets.QTreeWidgetItem:
         title = f"{link}: {comp.title}" if link else comp.title
@@ -248,6 +270,7 @@ class BrowserPanel(QtWidgets.QWidget):
         except (sync.SyncError, OSError):
             return None
 
+    @_guarded
     def update_buttons(self) -> None:
         items = self.component_tree.selectedItems()
         self.pull_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision"))
@@ -284,6 +307,7 @@ class BrowserPanel(QtWidgets.QWidget):
                                                 QtWidgets.QMessageBox.StandardButton.No)
         return button == QtWidgets.QMessageBox.StandardButton.Yes
 
+    @_guarded
     def submit_selected(self) -> None:
         comp, client = self._selected_component(), self._client()
         rev = comp.open_revision if comp else None
@@ -295,6 +319,7 @@ class BrowserPanel(QtWidgets.QWidget):
             self._reload_overview()
             self.say(f"{rev.ref} is now In review")
 
+    @_guarded
     def release_selected(self) -> None:
         comp, client = self._selected_component(), self._client()
         rev = comp.open_revision if comp else None
@@ -307,6 +332,7 @@ class BrowserPanel(QtWidgets.QWidget):
             self._reload_overview()
             self.say(f"{rev.ref} is released")
 
+    @_guarded
     def compare_selected(self) -> None:
         comp, client = self._selected_component(), self._client()
         if not (comp and client):
@@ -324,6 +350,7 @@ class BrowserPanel(QtWidgets.QWidget):
 
         CompareDialog(comp, raw, self).exec()
 
+    @_guarded
     def acknowledge_selected(self) -> None:
         comp, client = self._selected_component(), self._client()
         if not (comp and client and self._overview):
@@ -364,6 +391,7 @@ class BrowserPanel(QtWidgets.QWidget):
 
         return {os.path.normcase(os.path.realpath(d.FileName)): d.Label for d in FreeCAD.listDocuments().values() if d.FileName}
 
+    @_guarded
     def pull_selected(self) -> None:
         import os
 
@@ -432,6 +460,7 @@ class BrowserPanel(QtWidgets.QWidget):
             lines.append("No source file on: " + ", ".join(i.component.ref for i in plan.of(sync.NO_SOURCE)))
         lines += [f"{i.file.filename if i.file else i.component.ref}: {msg}" for i, msg in result.errors]
         lines += [f"{i.component.ref}: {i.reason}" for i in plan.problems]
+        lines += [f"warning: {w}" for w in plan.warnings]
         self.say("\n".join(lines), error=not result.ok)
         roots = plan.root_paths()
         if roots and result.ok and roots[0].exists():

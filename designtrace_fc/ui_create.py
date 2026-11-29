@@ -7,7 +7,9 @@ from pathlib import Path
 
 from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, binding, config, docs, exports, model, pushset, sync
+import functools
+
+from . import api, binding, config, docs, errors, exports, model, pushset, sync
 
 TYPES = [("Part", "part"), ("Assembly", "assembly"), ("Drawing", "drawing")]
 DRAWING_TYPES = [("Concept", "concept"), ("Proof", "proof"), ("TDS", "tds")]
@@ -31,13 +33,27 @@ def run_call(parent, func, *args, **kwargs):
     QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
     try:
         return func(*args, **kwargs)
-    except (api.ApiError, sync.SyncError, ValueError) as exc:
+    except Exception as exc:  # shown to the user; the unexpected ones are also logged
         QtWidgets.QApplication.restoreOverrideCursor()
-        QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
+        errors.log_unexpected(exc)
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", errors.describe(exc))
         return None
     finally:
         while QtWidgets.QApplication.overrideCursor() is not None:
             QtWidgets.QApplication.restoreOverrideCursor()
+
+
+def guarded(func):
+    """A flow started from a command (settings, parent, ...) never raises into Qt: whatever goes wrong is shown, and returns None."""
+    @functools.wraps(func)
+    def wrapper(settings, parent, *args, **kwargs):
+        try:
+            return func(settings, parent, *args, **kwargs)
+        except Exception as exc:
+            errors.log_unexpected(exc)
+            QtWidgets.QMessageBox.warning(parent, "DesignTrace", errors.describe(exc))
+            return None
+    return wrapper
 
 
 def _combo(items) -> QtWidgets.QComboBox:
@@ -80,6 +96,7 @@ class CreateDesignDialog(QtWidgets.QDialog):
         return self.label.text().strip(), self.description.toPlainText().strip(), self.ownership.currentData()
 
 
+@guarded
 def create_design(settings: config.Settings, parent) -> dict | None:
     dlg = CreateDesignDialog(parent)
     if not dlg.exec():
@@ -140,6 +157,7 @@ class AddComponentDialog(QtWidgets.QDialog):
                 "drawing_type": self.drawing_type.currentData() if kind == "drawing" else None}
 
 
+@guarded
 def add_document(settings: config.Settings, parent, design_id: int | None = None) -> binding.Binding | None:
     """Make the open document a new component: create it on the server, save it under its number, bind it, push it."""
     doc = docs.active_document()
@@ -199,6 +217,7 @@ def describe_set(pset: pushset.PushSet) -> str:
         lines = [f"{item.component.ref}  {plan.path.name} ({model.human_size(plan.size)}): {what}"]
         if item.diff is not None and not item.diff.same:
             lines += ["    " + text for text in item.diff.lines(pset.names)]
+        lines += [f"    warning: {w}" for w in plan.warnings]
         blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
 
@@ -243,6 +262,7 @@ class PushDialog(QtWidgets.QDialog):
         return [f for f, box in self.format_boxes.items() if box.isChecked()]
 
 
+@guarded
 def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | None:
     """Save the open document (and the open documents it links to), then push it with the changed files it links to."""
     doc = docs.active_document()

@@ -36,11 +36,20 @@ class SyncError(Exception):
     pass
 
 
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+_BAD_CHARS = set('<>:"|?*/\\') | {chr(i) for i in range(32)}
+
+
 def safe_name(name: str) -> str:
-    """A file or folder name from the server, refused if it could point outside its folder."""
+    """A file or folder name from the server, refused unless it is safe on every system we run on.
+
+    Besides path separators and "..", that means no ":" (on Windows `D:x` jumps to another drive and `a:b` writes a hidden stream),
+    none of Windows' other forbidden characters, no leading or trailing space or trailing dot, and no device names (CON, NUL, COM1...).
+    """
     name = str(name or "")
-    if not name or name in (".", "..") or any(c in name for c in ("/", "\\", "\0")) or name.startswith(".."):
-        raise SyncError(f"Refusing the unsafe name from the server: {name!r}")
+    if (not name or name in (".", "..") or name.startswith("..") or any(c in _BAD_CHARS for c in name)
+            or name != name.strip() or name.endswith(".") or name.split(".")[0].upper() in _WINDOWS_RESERVED):
+        raise SyncError(f"Refusing a name from the server that is not a safe file name: {name!r}")
     return name
 
 
@@ -69,6 +78,9 @@ class ManifestEntry:
     size: int
 
 
+_ENTRY_FIELDS = tuple(ManifestEntry.__dataclass_fields__)
+
+
 class Manifest:
     def __init__(self, workdir: str | Path, server: str):
         self.workdir = Path(workdir)
@@ -82,16 +94,26 @@ class Manifest:
     @classmethod
     def load(cls, workdir: str | Path, server: str) -> "Manifest":
         manifest = cls(workdir, server)
-        if manifest.file.exists():
-            try:
-                data = json.loads(manifest.file.read_text(encoding="utf-8"))
-                saved = data.get("server", "")
-                files = data.get("files", {})
-            except (ValueError, OSError) as exc:
-                raise SyncError(f"Cannot read {manifest.file}: {exc}") from None
-            if saved and saved != server:
-                raise SyncError(f"This work folder belongs to {saved}, not {server}. Pick another folder in Settings.")
-            manifest.entries = {k: ManifestEntry(**v) for k, v in files.items()}
+        if not manifest.file.exists():
+            return manifest
+        try:
+            data = json.loads(manifest.file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or not isinstance(data.get("files", {}), dict):
+                raise ValueError("it is not a DesignTrace manifest")
+            saved = str(data.get("server", ""))
+            entries = {}
+            for key, value in data.get("files", {}).items():
+                if not isinstance(value, dict):
+                    raise ValueError(f"the entry for {key} is damaged")
+                missing = [f for f in _ENTRY_FIELDS if f not in value]
+                if missing:
+                    raise ValueError(f"the entry for {key} has no {', '.join(missing)}")
+                entries[key] = ManifestEntry(**{f: value[f] for f in _ENTRY_FIELDS})  # fields from a newer version are ignored
+        except (ValueError, OSError, TypeError) as exc:
+            raise SyncError(f"Cannot read {manifest.file}: {exc}. Fix or move that file; your pulled files are not touched.") from None
+        if saved and saved != server:
+            raise SyncError(f"This work folder belongs to {saved}, not {server}. Pick another folder in Settings.")
+        manifest.entries = entries
         return manifest
 
     def save(self) -> None:
@@ -121,6 +143,7 @@ class PullPlan:
     root_component: int
     root_revision: int | None
     items: list[PullItem] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def of(self, *actions: str) -> list[PullItem]:
         return [i for i in self.items if i.action in actions]
@@ -146,6 +169,8 @@ class PullPlan:
 def plan_pull(overview: model.DesignOverview, component_id: int, revision_id: int | None, workdir: str | Path,
               manifest: Manifest, follow: tuple[str, ...] = FOLLOW_LINKS) -> PullPlan:
     """What pulling this revision (default: the open or current one) and everything it pins would do."""
+    if overview.too_old:
+        raise SyncError(model.OLD_SERVER_MESSAGE)
     root = overview.components.get(component_id)
     if root is None:
         raise SyncError("That component is not in the design")
@@ -164,6 +189,9 @@ def plan_pull(overview: model.DesignOverview, component_id: int, revision_id: in
         seen.add(rev.id)
         design_ref = comp.design_ref or overview.ref
         sources = [f for f in rev.files if f.role == 1]
+        if len(sources) > 1:
+            plan.warnings.append(f"{rev.ref} has {len(sources)} source files ({', '.join(f.filename for f in sources)}); all are pulled. "
+                                 "Delete the stale ones in DesignTrace.")
         if not sources:
             plan.items.append(PullItem(NO_SOURCE, comp, rev, reason="No source file on this revision"))
         for f in sources:
@@ -277,6 +305,7 @@ class PushPlan:
     new_revision: bool = False
     unchanged: str = ""   # why there is nothing to push ("" when there is)
     blocked: str = ""     # why it cannot be pushed ("" when it can)
+    warnings: list[str] = field(default_factory=list)  # things to tell the user that do not stop the push
 
     @property
     def will_push(self) -> bool:
@@ -299,6 +328,12 @@ def plan_push(component: model.ComponentInfo, path: str | Path) -> PushPlan:
             plan.blocked = f"{open_rev.ref} is {open_rev.status_label}: send it back to Draft in Dolibarr before changing it"
         elif same(open_rev):
             plan.unchanged = f"{open_rev.ref} already has this file"
+        else:
+            others = [f.filename for f in open_rev.files if f.role == 1 and f.filename != path.name]
+            if others:
+                plan.warnings.append(
+                    f"{open_rev.ref} already has the source file {', '.join(others)}; this file is named {path.name}, so it is added next to it "
+                    "(the server only replaces a file of the same name). If you renamed the document, delete the old file in DesignTrace.")
         plan.target = open_rev
         return plan
     base = component.current or component.latest

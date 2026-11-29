@@ -6,7 +6,7 @@ from __future__ import annotations
 from PySide import QtWidgets  # FreeCAD's PySide shim
 
 from . import config, docs, timer
-from .ui_create import make_client, run_call
+from .ui_create import guarded, make_client, run_call
 
 
 class TimeDialog(QtWidgets.QDialog):
@@ -31,6 +31,7 @@ class TimeDialog(QtWidgets.QDialog):
         layout.addWidget(buttons)
 
 
+@guarded
 def start(settings: config.Settings, parent) -> str | None:
     """Start timing the open document's component; returns its number, or None."""
     doc = docs.active_document()
@@ -46,6 +47,7 @@ def start(settings: config.Settings, parent) -> str | None:
     return b.component_ref
 
 
+@guarded
 def stop(settings: config.Settings, parent) -> int | None:
     """Stop, ask how much to log, send it. Returns the minutes logged. Cancelling keeps the timer running."""
     t = timer.CadTimer(settings.store)
