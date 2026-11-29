@@ -30,11 +30,14 @@ class InitGuiTest(unittest.TestCase):
             else:
                 sys.modules[k] = v
 
-    def run_init_gui(self, with_file: bool):
-        namespace = {"__name__": "InitGui"}
+    def run_init_gui(self, with_file: bool, file_value=None):
+        """Like FreeCAD (FreeCADGuiInit.RunInitGuiPy): exec() inside a function, so globals and locals are different dicts and
+        top-level names of the file are not visible from inside its methods."""
+        code = compile((ROOT / "InitGui.py").read_text(encoding="utf-8"), str(ROOT / "InitGui.py"), "exec")
+        env_globals = {"__name__": "FreeCADGuiInit"}
         if with_file:
-            namespace["__file__"] = str(ROOT / "InitGui.py")
-        exec(compile((ROOT / "InitGui.py").read_text(encoding="utf-8"), str(ROOT / "InitGui.py"), "exec"), namespace)
+            env_globals["__file__"] = file_value or str(ROOT / "InitGui.py")
+        exec(code, env_globals, {})
 
     def test_registers_the_workbench_without___file__(self):
         self.run_init_gui(with_file=False)
@@ -43,8 +46,7 @@ class InitGuiTest(unittest.TestCase):
         self.assertTrue(Path(self.added[0].Icon).is_file())
 
     def test_a___file__that_points_elsewhere_is_ignored(self):
-        namespace = {"__name__": "InitGui", "__file__": "/usr/lib/freecad/Ext/FreeCADGuiInit.py"}
-        exec(compile((ROOT / "InitGui.py").read_text(encoding="utf-8"), "InitGui.py", "exec"), namespace)
+        self.run_init_gui(with_file=True, file_value="/usr/lib/freecad/Ext/FreeCADGuiInit.py")
         self.assertTrue(Path(self.added[0].Icon).is_file())
 
     def test_registers_with___file__(self):
