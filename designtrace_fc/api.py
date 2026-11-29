@@ -223,6 +223,21 @@ class Client:
     def sync_children(self, revision_id: int, children: list[dict[str, Any]]) -> dict[str, Any]:
         return self.put(f"designtrace/staff/revisions/{int(revision_id)}/children", {"children": children})
 
+    def release_revision(self, revision_id: int) -> dict[str, Any]:
+        return self.post(f"designtrace/staff/revisions/{int(revision_id)}/release")
+
+    def acknowledge_link(self, link_id: int, note: str) -> dict[str, Any]:
+        return self.post(f"designtrace/staff/links/{int(link_id)}/acknowledge", {"note": note})
+
+    def compare_component(self, component_id: int, from_revision: int = 0, to_revision: int = 0) -> dict[str, Any]:
+        return self.get(f"designtrace/staff/components/{int(component_id)}/compare", {"from": from_revision or None, "to": to_revision or None})
+
+    def log_time(self, component_id: int, seconds: int, note: str = "", date: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"seconds": int(seconds), "note": note}
+        if date:
+            body["date"] = date
+        return self.post(f"designtrace/staff/components/{int(component_id)}/time", body)
+
     # -- connection test ---------------------------------------------------------------------
 
     def check_connection(self) -> ConnectionReport:

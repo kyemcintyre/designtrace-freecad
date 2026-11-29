@@ -188,7 +188,9 @@ def describe_set(pset: pushset.PushSet) -> str:
         if not item.active:
             continue
         plan = item.plan
-        if plan.will_push and plan.target is not None:
+        if item.repin:
+            what = "new Draft revision with the same file, re-pinned to the revisions it now links to"
+        elif plan.will_push and plan.target is not None:
             what = f"replace the file in Draft {plan.target.rev}"
         elif plan.will_push:
             what = "new Draft revision with the file"

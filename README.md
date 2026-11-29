@@ -77,6 +77,15 @@ sources of TechDraw views) and keeps DesignTrace's links in step with them, `Use
 
 One FreeCAD file is one component. Uploads are base64 in JSON, so the server's PHP upload limits apply.
 
+## Revision workflow
+
+Select a component in the browser:
+
+- **Local** column: *in sync*, *local changes* (you edited the file), *newer on server* (someone pushed or released a different file) or *changed in both*, compared with the file as you last pulled or pushed it. *not pulled* means nothing of it is in your work folder.
+- **Submit for review** sends the Draft revision for review; **Release...** releases the revision in review. DesignTrace's refusal reason is shown as it is (for example a child that is not released yet). Sending a revision back to Draft is done in Dolibarr.
+- **Compare** lists the files of the selected revision against the one before it (no revision selected: the latest two).
+- **Needs update**: when a child is released, the assemblies and drawings that pin an older revision of it are flagged. Pull the new child, open the parent, and **Push**: the file is unchanged but its links now point at newer revisions, so the plugin makes a new Draft revision with the same file and re-pins the links. If the old pin is fine, **No change needed...** acknowledges the link with a note.
+
 ## Settings and the API key
 
 **DesignTrace → Settings...** takes the server address and your own Dolibarr API key, and

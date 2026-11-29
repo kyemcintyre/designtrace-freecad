@@ -55,6 +55,7 @@ class SetItem:
     refs: list[links.Reference] | None = None   # None: links are not synced for this one
     diff: links.LinkDiff | None = None
     children: list[int] = field(default_factory=list)  # components of this set it links to that are pushed first
+    repin: bool = False  # the file is the released one, but it now links to other revisions: a new revision re-pins them
 
     @property
     def links_only(self) -> bool:
@@ -117,6 +118,12 @@ def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Ma
                     item.children.append(w.child_component_id)
             target = plan.target if plan.target is not None and plan.target.status == 0 else None
             item.diff = links.diff(wanted, target.links if target else [])
+            base = comp.current
+            if plan.unchanged and plan.target is None and base is not None and not plan.blocked:
+                # nothing changed in the file, but the links may now point at newer revisions (a child was released and pulled)
+                released = links.diff(wanted, base.links)
+                if not released.same:
+                    plan.unchanged, plan.new_revision, item.repin, item.diff = "", True, True, released
         if plan.blocked:
             result.problems.append(f"{comp.ref}: {plan.blocked}")
         done.add(comp.id)

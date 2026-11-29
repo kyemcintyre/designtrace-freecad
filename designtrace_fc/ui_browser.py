@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from PySide import QtCore, QtGui, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, config, model, sync
+from . import api, config, model, status, sync
 
 ITEM_DATA = QtCore.Qt.ItemDataRole.UserRole
 ITEM_KIND = QtCore.Qt.ItemDataRole.UserRole + 1  # "component" or "revision"
@@ -54,7 +54,7 @@ class BrowserPanel(QtWidgets.QWidget):
         top_layout.addWidget(self.more_button)
 
         self.component_tree = QtWidgets.QTreeWidget()
-        self.component_tree.setHeaderLabels(["Component", "Type", "State"])
+        self.component_tree.setHeaderLabels(["Component", "Type", "State", "Local"])
         self.component_tree.setAlternatingRowColors(True)
         self.component_tree.itemSelectionChanged.connect(self.update_buttons)
         self.pull_button = QtWidgets.QPushButton("Pull && open")
@@ -66,7 +66,25 @@ class BrowserPanel(QtWidgets.QWidget):
         bottom_layout.setContentsMargins(0, 0, 0, 0)
         bottom_layout.addWidget(self.component_tree)
         bottom_layout.addWidget(self.pull_button)
+        self.submit_button = QtWidgets.QPushButton("Submit for review")
+        self.release_button = QtWidgets.QPushButton("Release...")
+        self.compare_button = QtWidgets.QPushButton("Compare")
+        self.ack_button = QtWidgets.QPushButton("No change needed...")
+        self.submit_button.setToolTip("Send the Draft revision of the selected component for review")
+        self.release_button.setToolTip("Release the revision that is in review (needs the release right)")
+        self.compare_button.setToolTip("Files of the selected revision against the one before it (or the latest two revisions)")
+        self.ack_button.setToolTip("Say the links flagged 'needs update' are fine with the newer child revision, with a note")
+        self.submit_button.clicked.connect(self.submit_selected)
+        self.release_button.clicked.connect(self.release_selected)
+        self.compare_button.clicked.connect(self.compare_selected)
+        self.ack_button.clicked.connect(self.acknowledge_selected)
+        workflow = QtWidgets.QHBoxLayout()
+        for button in (self.submit_button, self.release_button, self.compare_button, self.ack_button):
+            button.setEnabled(False)
+            workflow.addWidget(button)
+        bottom_layout.addLayout(workflow)
         self._overview: model.DesignOverview | None = None
+        self._manifest: sync.Manifest | None = None
 
         splitter = QtWidgets.QSplitter(QtCore.Qt.Orientation.Vertical)
         splitter.addWidget(top_box)
@@ -176,6 +194,7 @@ class BrowserPanel(QtWidgets.QWidget):
 
     def show_overview(self, overview: model.DesignOverview) -> None:
         self._overview = overview
+        self._manifest = self._load_manifest()
         stack: list[QtWidgets.QTreeWidgetItem] = []
         count = 0
         for depth, comp, link in overview.walk():
@@ -190,13 +209,17 @@ class BrowserPanel(QtWidgets.QWidget):
             self.component_tree.invisibleRootItem().addChild(self._component_item(comp, ""))
             count += 1
         self.component_tree.expandAll()
-        for col in range(3):
+        for col in range(4):
             self.component_tree.resizeColumnToContents(col)
         self.say(f"{overview.ref}: {count} components")
 
     def _component_item(self, comp: model.ComponentInfo, link: str) -> QtWidgets.QTreeWidgetItem:
         title = f"{link}: {comp.title}" if link else comp.title
-        item = QtWidgets.QTreeWidgetItem([title, comp.type_label, ", ".join(comp.badges)])
+        local = status.local_status(comp, self._manifest) if self._manifest is not None else status.Status("")
+        item = QtWidgets.QTreeWidgetItem([title, comp.type_label, ", ".join(comp.badges), local.state if local.state != status.IN_SYNC else "in sync"])
+        item.setToolTip(3, local.detail)
+        if local.needs_attention:
+            item.setForeground(3, self._warn_brush)
         item.setData(0, ITEM_DATA, comp.id)
         item.setData(0, ITEM_KIND, "component")
         if comp.external:
@@ -219,9 +242,106 @@ class BrowserPanel(QtWidgets.QWidget):
 
     # -- pull ---------------------------------------------------------------------------------
 
+    def _load_manifest(self) -> sync.Manifest | None:
+        try:
+            return sync.Manifest.load(self.settings.work_folder, self.settings.url)
+        except (sync.SyncError, OSError):
+            return None
+
     def update_buttons(self) -> None:
         items = self.component_tree.selectedItems()
         self.pull_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision"))
+        comp = self._selected_component()
+        open_rev = comp.open_revision if comp else None
+        self.submit_button.setEnabled(bool(open_rev and open_rev.status == 0 and not comp.external))
+        self.release_button.setEnabled(bool(open_rev and open_rev.status == 1 and not comp.external))
+        self.compare_button.setEnabled(bool(comp and len(comp.revisions) > 1))
+        self.ack_button.setEnabled(bool(comp and self._overview and not comp.external and status.stale_links(self._overview, comp)))
+
+    def _selected_component(self) -> model.ComponentInfo | None:
+        picked = self._selection()
+        if picked is None or self._overview is None:
+            return None
+        return self._overview.components.get(picked[0])
+
+    # -- revision workflow --------------------------------------------------------------------
+
+    def _reload_overview(self) -> None:
+        """Fetch the selected design's overview again and show it, keeping the selected component selected."""
+        keep = self._selection()
+        self.design_selected()
+        if keep and self._overview is not None:
+            it = QtWidgets.QTreeWidgetItemIterator(self.component_tree)
+            while it.value():
+                item = it.value()
+                if item.data(0, ITEM_KIND) == "component" and int(item.data(0, ITEM_DATA)) == keep[0]:
+                    self.component_tree.setCurrentItem(item)
+                    break
+                it += 1
+
+    def _confirm(self, title: str, text: str) -> bool:
+        button = QtWidgets.QMessageBox.question(self, title, text, QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+                                                QtWidgets.QMessageBox.StandardButton.No)
+        return button == QtWidgets.QMessageBox.StandardButton.Yes
+
+    def submit_selected(self) -> None:
+        comp, client = self._selected_component(), self._client()
+        rev = comp.open_revision if comp else None
+        if not (comp and rev and client and rev.status == 0):
+            return
+        if not self._confirm("Submit for review", f"Send {rev.ref} ({comp.label}) for review?"):
+            return
+        if self._call(client.submit_revision, rev.id) is not None:
+            self._reload_overview()
+            self.say(f"{rev.ref} is now In review")
+
+    def release_selected(self) -> None:
+        comp, client = self._selected_component(), self._client()
+        rev = comp.open_revision if comp else None
+        if not (comp and rev and client and rev.status == 1):
+            return
+        if not self._confirm("Release", f"Release {rev.ref} ({comp.label})?\n\nA released revision is read-only. Parents that link to an older revision "
+                                        "of this component will be flagged 'needs update'."):
+            return
+        if self._call(client.release_revision, rev.id) is not None:
+            self._reload_overview()
+            self.say(f"{rev.ref} is released")
+
+    def compare_selected(self) -> None:
+        comp, client = self._selected_component(), self._client()
+        if not (comp and client):
+            return
+        picked = self._selection()
+        older = newer = 0
+        if picked and picked[1] is not None:
+            ids = [r.id for r in comp.revisions]
+            newer = picked[1]
+            older = ids[ids.index(newer) - 1] if ids.index(newer) > 0 else 0
+        raw = self._call(client.compare_component, comp.id, older, newer)
+        if raw is None:
+            return
+        from .ui_compare import CompareDialog
+
+        CompareDialog(comp, raw, self).exec()
+
+    def acknowledge_selected(self) -> None:
+        comp, client = self._selected_component(), self._client()
+        if not (comp and client and self._overview):
+            return
+        stale = status.stale_links(self._overview, comp)
+        if not stale:
+            return
+        labels = [f"{s.child.ref}: pinned {s.pinned.rev if s.pinned else '?'}, now {s.newest.rev}" for s in stale]
+        label, ok = QtWidgets.QInputDialog.getItem(self, "No change needed", f"{comp.ref} links to a newer revision of:", labels, 0, False)
+        if not ok:
+            return
+        chosen = stale[labels.index(label)]
+        note, ok = QtWidgets.QInputDialog.getMultiLineText(self, "No change needed", "Why is no change needed? (kept on the link)")
+        if not ok or not note.strip():
+            return
+        if self._call(client.acknowledge_link, chosen.link_id, note.strip()) is not None:
+            self._reload_overview()
+            self.say(f"{comp.ref}: {chosen.child.ref} {chosen.newest.rev} acknowledged")
 
     def _selection(self) -> tuple[int, int | None] | None:
         """(component id, revision id or None for the default one) of the selected row."""

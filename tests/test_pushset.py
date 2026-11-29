@@ -70,6 +70,8 @@ class PushSetTest(unittest.TestCase):
         asm_rev = rev(100, "A", [f(1, "ASM-0001-top.FCStd", b"asm v1")], list(asm_links), status=asm_status, current=asm_status == 2)
         part_rev = rev(110, "A", [f(2, "PRT-0001-a.FCStd", b"part v1")], status=part_status, current=part_status == 2)
         self.client = FakeClient({1: ov(1, "DSN-0001", [comp(10, "ASM-0001", "assembly", [asm_rev]), comp(11, "PRT-0001", "part", [part_rev])])})
+        for c in self.client.ov[1]["tree"]:
+            c["current_revision"] = next((r["id"] for r in c["revisions"] if r["is_current"]), None)
         self.ovs = pushset.Overviews(self.client)
         self.root = self.ovs.component("DSN-0001", 10)
         self.refs = lambda path: [R(str(self.part))] if path == self.asm else []
@@ -112,6 +114,25 @@ class PushSetTest(unittest.TestCase):
         self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
         pset = self.plan()
         self.assertFalse(pset.ready)
+
+    def test_repin_makes_a_new_revision_when_only_the_links_moved(self):
+        # released assembly pinned to PRT-0001 rev 105, the part has since been pulled as rev 110; the assembly file is unchanged
+        self.build(asm_status=2, part_changed=False, asm_links=[link(1, 105, 11)])
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
+        pset = self.plan()
+        item = pset.items[0]
+        self.assertTrue(item.repin and item.plan.new_revision and pset.ready)
+        self.assertEqual([w.child_ref for w in item.diff.change], ["PRT-0001"])
+        pushset.execute_set(pset, self.client, self.m)
+        self.assertEqual([c[0] for c in self.client.calls], ["create_revision", "upload", "sync"])
+        self.assertEqual(self.client.calls[-1][2], [{"child_revision_id": 110, "type": "uses", "qty": 1.0}])
+
+    def test_released_assembly_with_matching_pins_is_left_alone(self):
+        self.build(asm_status=2, part_changed=False, asm_links=[link(1, 110, 11)])
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
+        pset = self.plan()
+        self.assertFalse(pset.ready)
+        self.assertFalse(pset.items[0].repin)
 
     def test_removed_reference_removes_the_link(self):
         self.build(part_changed=False, asm_links=[link(1, 110, 11), link(2, 130, 13)])
