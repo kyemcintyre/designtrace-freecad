@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import urllib.error
@@ -34,14 +35,19 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
+_MAYBE_SENT = (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, http.client.HTTPException)
+
 
 class ApiError(Exception):
     """The server answered with an error, or could not be reached (code 0)."""
 
-    def __init__(self, code: int, message: str):
+    def __init__(self, code: int, message: str, uncertain: bool = False):
         super().__init__(message)
         self.code = code
         self.message = message
+        # True when the request may have reached the server before the connection failed (a timeout or a reset), so a POST
+        # may have been carried out. A refused connection, a DNS failure or a bad certificate never got that far.
+        self.uncertain = uncertain
 
     def __str__(self) -> str:
         return f"{self.code}: {self.message}" if self.code else self.message
@@ -117,9 +123,9 @@ class Client:
         except urllib.error.HTTPError as exc:
             raise self._error_from_http(exc) from None
         except urllib.error.URLError as exc:
-            raise ApiError(0, f"Cannot reach the server: {exc.reason}") from None
-        except (TimeoutError, OSError) as exc:
-            raise ApiError(0, f"Cannot reach the server: {exc}") from None
+            raise ApiError(0, f"Cannot reach the server: {exc.reason}", uncertain=isinstance(exc.reason, _MAYBE_SENT)) from None
+        except (http.client.HTTPException, OSError) as exc:  # TimeoutError is an OSError; HTTPException is not
+            raise ApiError(0, f"Cannot reach the server: {exc}", uncertain=isinstance(exc, _MAYBE_SENT)) from None
         if not raw:
             return None
         try:
@@ -228,8 +234,8 @@ class Client:
         try:
             reply = self.post(path, body)
         except ApiError as exc:
-            if exc.code == 0:
-                raise ApiError(0, f"{exc.message} The server may already have created the {what}; check for it before trying again.") from exc
+            if exc.code == 0 and exc.uncertain:
+                raise ApiError(0, f"{exc.message} The server may already have created the {what}; check for it before trying again.", uncertain=True) from exc
             raise
         return self._need(reply, "id", "ref")
 

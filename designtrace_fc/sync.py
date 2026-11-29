@@ -79,6 +79,7 @@ class ManifestEntry:
 
 
 _ENTRY_FIELDS = tuple(ManifestEntry.__dataclass_fields__)
+_ENTRY_TYPES = {f: (int if f in ("component_id", "revision_id", "file_id", "size") else str) for f in _ENTRY_FIELDS}
 
 
 class Manifest:
@@ -108,6 +109,9 @@ class Manifest:
                 missing = [f for f in _ENTRY_FIELDS if f not in value]
                 if missing:
                     raise ValueError(f"the entry for {key} has no {', '.join(missing)}")
+                wrong = [f for f in _ENTRY_FIELDS if not isinstance(value[f], _ENTRY_TYPES[f])]
+                if wrong:
+                    raise ValueError(f"the entry for {key} has a wrong value for {', '.join(wrong)}")
                 entries[key] = ManifestEntry(**{f: value[f] for f in _ENTRY_FIELDS})  # fields from a newer version are ignored
         except (ValueError, OSError, TypeError) as exc:
             raise SyncError(f"Cannot read {manifest.file}: {exc}. Fix or move that file; your pulled files are not touched.") from None

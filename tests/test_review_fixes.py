@@ -75,12 +75,35 @@ class CreateRetryTest(unittest.TestCase):
 
     def test_lost_connection_warns_against_a_blind_retry(self):
         def lost(path, body=None):
-            raise api.ApiError(0, "Cannot reach the server.")
+            raise api.ApiError(0, "Cannot reach the server.", uncertain=True)
         for call in (lambda c: c.create_design("X"), lambda c: c.create_component(1, "part"), lambda c: c.create_revision(1)):
             with self.assertRaises(api.ApiError) as ctx:
                 call(self.client(lost))
             self.assertIn("may already have created", str(ctx.exception))
             self.assertIn("Cannot reach the server.", str(ctx.exception))
+
+    def test_refused_connection_does_not_suggest_a_duplicate(self):
+        def refused(path, body=None):
+            raise api.ApiError(0, "Cannot reach the server: refused", uncertain=False)
+        with self.assertRaises(api.ApiError) as ctx:
+            self.client(refused).create_design("X")
+        self.assertNotIn("may already", str(ctx.exception))
+
+    def test_request_marks_what_may_have_been_sent(self):
+        import socket
+        # a port nothing listens on: refused, never sent
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+        with self.assertRaises(api.ApiError) as ctx:
+            api.Client(f"http://127.0.0.1:{port}", "key", timeout=2).post("designtrace/staff/designs", {"label": "X"})
+        self.assertFalse(ctx.exception.uncertain)
+        # a server that takes the request and never answers: it may have been done
+        srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen(1); port = srv.getsockname()[1]
+        try:
+            with self.assertRaises(api.ApiError) as ctx:
+                api.Client(f"http://127.0.0.1:{port}", "key", timeout=0.5).post("designtrace/staff/designs", {"label": "X"})
+            self.assertTrue(ctx.exception.uncertain)
+        finally:
+            srv.close()
 
     def test_server_errors_are_unchanged(self):
         def refused(path, body=None):
@@ -119,6 +142,12 @@ class ManifestShapeTest(unittest.TestCase):
         for content in ([1, 2], {"files": [1]}, {"files": {"a": 5}}, {"files": {"a": {"path": "a"}}}, "{not json"):
             with self.assertRaises(sync.SyncError, msg=repr(content)):
                 self.load(content)
+
+    def test_wrong_value_types_are_sync_errors(self):
+        for field, value in (("size", "big"), ("file_id", None), ("sha256", 5), ("path", ["a"])):
+            with self.assertRaises(sync.SyncError, msg=field) as ctx:
+                self.load({"server": "https://d", "files": {"a": dict(self.ENTRY, **{field: value})}})
+            self.assertIn(field, str(ctx.exception))
 
     def test_fields_from_a_newer_version_are_ignored(self):
         m = self.load({"server": "https://d", "files": {"a": dict(self.ENTRY, brand_new=1)}})
