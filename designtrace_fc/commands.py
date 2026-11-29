@@ -7,9 +7,9 @@ import FreeCAD
 import FreeCADGui
 from PySide import QtCore, QtWidgets
 
-from . import config
+from . import config, timer
 
-COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_NewDesign", "DesignTrace_AddDocument", "DesignTrace_Push", "DesignTrace_Settings"]
+COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_NewDesign", "DesignTrace_AddDocument", "DesignTrace_Push", "DesignTrace_StartTimer", "DesignTrace_StopTimer", "DesignTrace_Settings"]
 
 _ICON = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Resources", "designtrace.svg")
 _DOCK_NAME = "DesignTraceBrowser"
@@ -124,12 +124,44 @@ class PushCommand:
             _message("pushed " + ", ".join(f"{r.component_ref} -> {r.revision_ref}" for r in results))
 
 
+class StartTimerCommand:
+    def GetResources(self):
+        return {"Pixmap": _ICON, "MenuText": "Start CAD timer", "ToolTip": "Start timing CAD work on the open document's component"}
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None and timer.CadTimer(_settings().store).running() is None
+
+    def Activated(self):
+        from . import ui_time
+
+        ref = ui_time.start(_settings(), FreeCADGui.getMainWindow())
+        if ref:
+            _message(f"timer started on {ref}")
+
+
+class StopTimerCommand:
+    def GetResources(self):
+        return {"Pixmap": _ICON, "MenuText": "Stop CAD timer and log time...", "ToolTip": "Stop the timer and log the time on the component in DesignTrace"}
+
+    def IsActive(self):
+        return timer.CadTimer(_settings().store).running() is not None
+
+    def Activated(self):
+        from . import ui_time
+
+        minutes = ui_time.stop(_settings(), FreeCADGui.getMainWindow())
+        if minutes is not None:
+            _message(f"logged {minutes} min")
+
+
 def register():
     commands = {
         "DesignTrace_Browse": BrowseCommand,
         "DesignTrace_NewDesign": NewDesignCommand,
         "DesignTrace_AddDocument": AddDocumentCommand,
         "DesignTrace_Push": PushCommand,
+        "DesignTrace_StartTimer": StartTimerCommand,
+        "DesignTrace_StopTimer": StopTimerCommand,
         "DesignTrace_Settings": SettingsCommand,
     }
     known = FreeCADGui.listCommands()

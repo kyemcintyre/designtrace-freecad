@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import api, links, model, sync
+import tempfile
+
+from . import api, exports, links, model, sync
 
 LINKED_TYPES = ("assembly", "drawing")
 
@@ -87,6 +89,8 @@ class SetResult:
     created_revision: bool
     pushed_file: bool
     links_synced: int | None
+    exported: list[str] = field(default_factory=list)       # presentation files uploaded
+    export_errors: list[str] = field(default_factory=list)  # exports that failed (the push itself went through)
 
 
 def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Manifest, overviews: Overviews,
@@ -134,7 +138,8 @@ def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Ma
 
 
 def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, description: str = "", eco_id: int | None = None,
-                progress: Callable[[int, int, str], None] | None = None) -> list[SetResult]:
+                progress: Callable[[int, int, str], None] | None = None, formats: list[str] | None = None,
+                exporter: exports.Exporter | None = None) -> list[SetResult]:
     if pset.problems:
         raise sync.SyncError(pset.problems[0])
     todo = [i for i in pset.items if i.active]
@@ -157,7 +162,17 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
             if wanted or had:
                 client.sync_children(rev_id, links.payload(wanted))
                 synced = len(wanted)
-        out.append(SetResult(item.path, item.component.ref, rev_ref, created, pushed, synced))
+        result = SetResult(item.path, item.component.ref, rev_ref, created, pushed, synced)
+        wanted_formats = exports.formats_for(item.component.type, formats or [])
+        if pushed and exporter is not None and wanted_formats:
+            with tempfile.TemporaryDirectory(prefix="designtrace-export-") as tmp:
+                for fmt in wanted_formats:
+                    try:
+                        written = exporter(item.path, fmt, Path(tmp))
+                        result.exported.append(exports.upload(client, rev_id, written))
+                    except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
+                        result.export_errors.append(f"{fmt.upper()}: {exc}")
+        out.append(result)
     if progress:
         progress(len(todo), len(todo), "")
     return out

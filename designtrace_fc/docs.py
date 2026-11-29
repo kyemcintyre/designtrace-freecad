@@ -130,3 +130,36 @@ def save_linked_changes(doc) -> list[str]:
                 other.save()
                 saved.append(other.FileName)
     return saved
+
+
+# -- presentation exports --------------------------------------------------------------------------
+
+
+def export(source: str | Path, fmt: str, outdir: str | Path) -> Path:
+    """Write the open document's STEP, STL, 3MF or PDF (its first TechDraw page) into `outdir`; raises ExportError."""
+    from .exports import ExportError, export_path
+
+    doc = loaded_document(source)
+    if doc is None:
+        raise ExportError("the document is not open in FreeCAD, so it cannot be exported")
+    out = export_path(source, fmt, outdir)
+    if fmt == "pdf":
+        pages = [o for o in doc.Objects if o.TypeId == "TechDraw::DrawPage"]
+        if not pages:
+            raise ExportError("the document has no TechDraw page")
+        import TechDrawGui
+
+        TechDrawGui.exportPageAsPdf(pages[0], str(out))
+    else:
+        objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
+        if not objs:
+            raise ExportError("nothing visible to export")
+        if fmt == "step":
+            import Import
+
+            Import.export(objs, str(out))
+        else:
+            import Mesh
+
+            Mesh.export(objs, str(out))
+    return out

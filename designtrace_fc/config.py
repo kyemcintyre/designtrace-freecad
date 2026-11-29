@@ -118,6 +118,21 @@ class Settings:
         value = value.strip()
         self.store.set_string("WorkFolder", os.path.abspath(os.path.expanduser(value)) if value else "")
 
+    # -- presentation exports ----------------------------------------------------------------
+
+    @property
+    def export_formats(self) -> list[str]:
+        """Formats uploaded next to the source file on push (step, stl, 3mf, pdf); none by default."""
+        from .exports import parse_formats
+
+        return parse_formats(self.store.get_string("ExportFormats", ""))
+
+    @export_formats.setter
+    def export_formats(self, value: list[str]) -> None:
+        from .exports import parse_formats
+
+        self.store.set_string("ExportFormats", ",".join(parse_formats(",".join(value))))
+
     # -- API key -----------------------------------------------------------------------------
 
     @property

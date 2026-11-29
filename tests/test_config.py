@@ -96,5 +96,13 @@ class SettingsTest(unittest.TestCase):
             s.set_api_key("k")
 
 
+class ExportFormatsTest(unittest.TestCase):
+    def test_default_none_and_round_trip_drops_unknown(self):
+        s = config.Settings(store=config.MemoryStore(), keyring_module=None, environ={})
+        self.assertEqual(s.export_formats, [])
+        s.export_formats = ["STEP", "pdf", "exe", "step"]
+        self.assertEqual(s.export_formats, ["step", "pdf"])
+
+
 if __name__ == "__main__":
     unittest.main()

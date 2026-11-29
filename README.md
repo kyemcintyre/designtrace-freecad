@@ -86,6 +86,21 @@ Select a component in the browser:
 - **Compare** lists the files of the selected revision against the one before it (no revision selected: the latest two).
 - **Needs update**: when a child is released, the assemblies and drawings that pin an older revision of it are flagged. Pull the new child, open the parent, and **Push**: the file is unchanged but its links now point at newer revisions, so the plugin makes a new Draft revision with the same file and re-pins the links. If the old pin is fine, **No change needed...** acknowledges the link with a note.
 
+## Presentation files
+
+In the Push dialog, tick **STEP**, **STL** or **3MF** (parts and assemblies) or **PDF** (drawings) to upload an export
+next to the source file, as a *presentation* file of the same revision, named like the source (`PRT-0001-bracket.step`).
+Your choice is remembered. The export is made from the document as it is open in FreeCAD (its visible top-level objects, or the first
+TechDraw page for a PDF); a file that is not open is not exported. An export that fails is reported, and the push itself still stands.
+Visibility to customers is set in DesignTrace as for any file. **These exports have not been tried in a real FreeCAD yet**
+(the rest is covered by tests that do not need it).
+
+## CAD time
+
+**Start CAD timer** on a document that is a component, **Stop CAD timer and log time...** when done: the time (editable, in whole
+minutes) and a note are logged on the component's project through DesignTrace, so they roll up to the design. The
+timer survives a FreeCAD restart, and stays running if the server refuses the entry, so nothing is lost. You need the project-time right in DesignTrace.
+
 ## Settings and the API key
 
 **DesignTrace → Settings...** takes the server address and your own Dolibarr API key, and

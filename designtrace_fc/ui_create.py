@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
 
-from . import api, binding, config, docs, model, pushset, sync
+from . import api, binding, config, docs, exports, model, pushset, sync
 
 TYPES = [("Part", "part"), ("Assembly", "assembly"), ("Drawing", "drawing")]
 DRAWING_TYPES = [("Concept", "concept"), ("Proof", "proof"), ("TDS", "tds")]
@@ -204,7 +204,7 @@ def describe_set(pset: pushset.PushSet) -> str:
 
 
 class PushDialog(QtWidgets.QDialog):
-    def __init__(self, pset: pushset.PushSet, parent=None):
+    def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None):
         super().__init__(parent)
         root = pset.items[-1].component
         self.setWindowTitle(f"Push {root.ref}")
@@ -219,12 +219,28 @@ class PushDialog(QtWidgets.QDialog):
         if any(i.plan.new_revision for i in pset.items):
             layout.addWidget(QtWidgets.QLabel("Change notes for the new revisions"))
             layout.addWidget(self.notes)
+        self.format_boxes: dict[str, QtWidgets.QCheckBox] = {}
+        kinds = {i.component.type for i in pset.items if i.plan.will_push}
+        shown = [f for f in exports.ALL_FORMATS if any(f in exports.formats_for(k, list(exports.ALL_FORMATS)) for k in kinds)]
+        if shown:
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(QtWidgets.QLabel("Also upload:"))
+            for fmt in shown:
+                box = QtWidgets.QCheckBox(fmt.upper())
+                box.setChecked(fmt in (formats or []))
+                self.format_boxes[fmt] = box
+                row.addWidget(box)
+            row.addStretch(1)
+            layout.addLayout(row)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Push")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.setMinimumSize(460, 300)
+
+    def chosen_formats(self) -> list[str]:
+        return [f for f, box in self.format_boxes.items() if box.isChecked()]
 
 
 def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | None:
@@ -268,11 +284,21 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
     if not pset.ready:
         QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push: {b.component_ref} and its links are already on the server.")
         return None
-    dlg = PushDialog(pset, parent)
+    dlg = PushDialog(pset, parent, settings.export_formats)
     if not dlg.exec():
         return None
-    results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip())
+    formats = dlg.chosen_formats()
+    if dlg.format_boxes:
+        settings.export_formats = formats
+    results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
+                       formats=formats, exporter=docs.export)
     if results is not None:
-        done = "\n".join(f"{r.component_ref} -> {r.revision_ref}" + (f" ({r.links_synced} links)" if r.links_synced is not None else "") for r in results)
-        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Pushed:\n{done}")
+        lines = []
+        for r in results:
+            line = f"{r.component_ref} -> {r.revision_ref}" + (f" ({r.links_synced} links)" if r.links_synced is not None else "")
+            if r.exported:
+                line += ", uploaded " + ", ".join(Path(n).suffix.lstrip(".").upper() for n in r.exported)
+            lines.append(line)
+            lines += [f"    {err}" for err in r.export_errors]
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "Pushed:\n" + "\n".join(lines))
     return results

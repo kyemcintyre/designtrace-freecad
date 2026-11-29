@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from designtrace_fc import links, model, pushset, sync
+from designtrace_fc import exports, links, model, pushset, sync
 from tests.test_sync import comp, f, link, rev
 
 R = links.Reference
@@ -133,6 +133,32 @@ class PushSetTest(unittest.TestCase):
         pset = self.plan()
         self.assertFalse(pset.ready)
         self.assertFalse(pset.items[0].repin)
+
+    def test_exports_follow_the_source_of_pushed_items_and_failures_do_not_abort(self):
+        self.build()
+        made = []
+
+        def exporter(source, fmt, outdir):
+            if fmt == "stl":
+                raise exports.ExportError("no mesh")
+            out = exports.export_path(source, fmt, outdir)
+            out.write_bytes(f"{fmt} of {source.name}".encode())
+            made.append(out.name)
+            return out
+
+        results = pushset.execute_set(self.plan(), self.client, self.m, formats=["step", "stl", "pdf"], exporter=exporter)
+        asm, part = results[1], results[0]
+        self.assertEqual((part.exported, asm.exported), (["PRT-0001-a.step"], ["ASM-0001-top.step"]))
+        self.assertEqual(asm.export_errors, ["STL: no mesh"])
+        uploads = [c for c in self.client.calls if c[0] == "upload"]
+        self.assertEqual([u[2] for u in uploads], ["PRT-0001-a.FCStd", "PRT-0001-a.step", "ASM-0001-top.FCStd", "ASM-0001-top.step"])
+
+    def test_no_exports_for_a_links_only_item_or_without_formats(self):
+        self.build(part_changed=False)
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
+        pushset.execute_set(self.plan(), self.client, self.m, formats=["step"], exporter=lambda *a: self.fail("exported"))
+        self.build()
+        pushset.execute_set(self.plan(), self.client, self.m, exporter=lambda *a: self.fail("exported"))
 
     def test_removed_reference_removes_the_link(self):
         self.build(part_changed=False, asm_links=[link(1, 110, 11), link(2, 130, 13)])
