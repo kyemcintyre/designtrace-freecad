@@ -86,14 +86,18 @@ class ExportTest(unittest.TestCase):
             out = docs.export("/w/PRT-0001-x.FCStd", fmt, d)
         return out.name, written
 
-    def test_3mf_is_always_written_from_the_named_parts(self):
-        name, written = self.run_export("3mf", [Obj("A")])
-        self.assertEqual((name, written), ("PRT-0001-x.3mf", [("3mf", ["A", "B"], "PRT-0001-x.3mf")]))
+    def test_every_solid_format_is_written_from_the_named_parts(self):
+        for fmt in ("3mf", "step", "stl"):
+            name, written = self.run_export(fmt, [Obj("A")])
+            self.assertEqual((name, written), (f"PRT-0001-x.{fmt}", [(fmt, ["A", "B"], f"PRT-0001-x.{fmt}")]))
 
-    def test_hardware_left_out_applies_to_step_and_stl_too(self):
-        for fmt in ("step", "stl"):
-            _, written = self.run_export(fmt, [Obj("A")], hardware=["Magnet"])
-            self.assertEqual(written, [(fmt, ["A", "B"], f"PRT-0001-x.{fmt}")])
+    def test_no_solid_shapes_is_an_error(self):
+        doc = types.SimpleNamespace(RootObjects=[Obj("A")], Objects=[])
+        with mock.patch.object(docs, "loaded_document", lambda p: doc), \
+                mock.patch.object(docs, "gather_shapes", lambda *a, **k: ([], [], ["A"])), \
+                mock.patch.object(config, "Settings", lambda: types.SimpleNamespace(include_hardware=False)), \
+                tempfile.TemporaryDirectory() as d, self.assertRaises(exports.ExportError):
+            docs.export("/w/PRT-0001-x.FCStd", "stl", d)
 
     def test_nothing_visible_is_an_error(self):
         with self.assertRaises(exports.ExportError):

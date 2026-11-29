@@ -192,19 +192,11 @@ def export(source: str | Path, fmt: str, outdir: str | Path) -> Path:
         raise ExportError("nothing visible to export")
     from . import config
 
-    shapes, hardware, _noshape = gather_shapes(objs, config.Settings().include_hardware, visible_only=True)
-    if fmt == "3mf" or hardware:   # hardware left out: the file is made from the parts that remain, so it is left out of every format
-        if not shapes:
-            raise ExportError("no solid shapes to export")
-        _write_shapes(shapes, fmt, out)
-    elif fmt == "step":
-        import Import
-
-        Import.export(objs, str(out))
-    else:
-        import Mesh
-
-        Mesh.export(objs, str(out))
+    # every solid format is made from the gathered parts, so hidden objects and hardware are treated alike in all of them
+    shapes, _hardware, _noshape = gather_shapes(objs, config.Settings().include_hardware, visible_only=True)
+    if not shapes:
+        raise ExportError("no solid shapes to export")
+    _write_shapes(shapes, fmt, out)
     return out
 
 
