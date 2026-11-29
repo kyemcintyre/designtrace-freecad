@@ -171,10 +171,10 @@ def save_linked_changes(doc) -> list[str]:
 # -- presentation exports --------------------------------------------------------------------------
 
 
-def export(source: str | Path, fmt: str, outdir: str | Path) -> "Path | list[Path]":
+def export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None) -> "Path | list[Path]":
     """Write the open document's STEP, STL, 3MF or PDF (its first TechDraw page) into `outdir`; raises ExportError.
 
-    With the "one file per part" setting, a STEP, STL or 3MF is one file for every part found (`<source>-<part>.<fmt>`),
+    With `split` (default: the remembered setting, chosen in the Push dialog), a STEP, STL or 3MF is one file for every part found (`<source>-<part>.<fmt>`),
     so a component can carry several; otherwise one file. Returns the file or the list of files.
     """
     from . import config
@@ -196,11 +196,13 @@ def export(source: str | Path, fmt: str, outdir: str | Path) -> "Path | list[Pat
     if not objs:
         raise ExportError("nothing visible to export")
     settings = config.Settings()
-    if settings.split_exports or fmt == "3mf":
+    if split is None:
+        split = settings.split_exports
+    if split or fmt == "3mf":
         shapes, _hardware, _noshape = gather_shapes(objs, settings.include_hardware)
         if not shapes:
             raise ExportError("no solid shapes to export")
-        if settings.split_exports and len(shapes) > 1:
+        if split and len(shapes) > 1:
             written = []
             for name, shape in shapes:
                 target = export_path(source, fmt, outdir, name)

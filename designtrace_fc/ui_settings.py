@@ -31,8 +31,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.plain_check.setChecked(self.settings.plaintext_allowed)
         self.hardware_check = QtWidgets.QCheckBox("Include hardware (parts linked from another folder) in pushed 3MF files")
         self.hardware_check.setChecked(self.settings.include_hardware)
-        self.split_check = QtWidgets.QCheckBox("Export one STEP / STL / 3MF file per part (several files for an assembly)")
-        self.split_check.setChecked(self.settings.split_exports)
         self.result = QtWidgets.QPlainTextEdit()
         self.result.setReadOnly(True)
         self.result.setMaximumHeight(110)
@@ -43,7 +41,6 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("API key", self.key_edit)
         form.addRow("", self.key_note)
         form.addRow("", self.plain_check)
-        form.addRow("", self.split_check)
         form.addRow("", self.hardware_check)
 
         self.test_button = QtWidgets.QPushButton("Test connection")
@@ -80,7 +77,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.settings.work_folder = self.folder_edit.text()
         self.settings.plaintext_allowed = self.plain_check.isChecked()
         self.settings.include_hardware = self.hardware_check.isChecked()
-        self.settings.split_exports = self.split_check.isChecked()
         typed = self.key_edit.text().strip()
         return self.settings.set_api_key(typed) if typed else ""
 
