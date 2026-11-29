@@ -5,7 +5,8 @@ Dolibarr module for design revisions and dependencies. Planned: browse designs, 
 files, create designs, parts and assemblies, keep links between files in step, and submit
 revisions for review.
 
-> **Status:** early development. So far: the workbench, settings and a connection test.
+> **Status:** early development. So far: the workbench, settings, a connection test and a read-only
+> design browser.
 
 ## Requirements
 
@@ -19,6 +20,15 @@ revisions for review.
 
 Copy or symlink this folder into FreeCAD's `Mod` folder (**Help → About FreeCAD →
 Open user config folder**, then `Mod/`), restart FreeCAD and pick the **DesignTrace** workbench.
+
+## Browsing designs
+
+**DesignTrace → Browse designs** opens a dock with the server's designs (search by DSN, name,
+customer or part number). Pick one to see its component tree: assemblies and drawings with the
+parts they use or depict, each with its revisions and files. Badges show the open or current
+revision and its status, **Needs update** flags, and components that belong to another design
+(*external*, in italics). It needs the `flag` field on the design overview, which is in DesignTrace
+branch `feat/cad-plugin-write-api`.
 
 ## Settings and the API key
 
@@ -44,7 +54,8 @@ tests run anywhere:
 python -m unittest discover -s tests -t . -v
 ```
 
-`commands.py` and `ui_settings.py` need FreeCAD's Qt and are only compiled in CI.
+`commands.py`, `ui_settings.py` and `ui_browser.py` need FreeCAD and are only compiled in CI. The
+panels were also run headless with PySide6 against a stub server (`QT_QPA_PLATFORM=offscreen`).
 
 ## Licence
 

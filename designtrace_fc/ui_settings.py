@@ -18,7 +18,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.url_edit = QtWidgets.QLineEdit(self.settings.url)
         self.url_edit.setPlaceholderText("https://dolibarr.example.com")
         self.key_edit = QtWidgets.QLineEdit()
-        self.key_edit.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.key_edit.setEchoMode(QtWidgets.QLineEdit.EchoMode.Password)
         self.key_note = QtWidgets.QLabel()
         self.key_note.setWordWrap(True)
         self.plain_check = QtWidgets.QCheckBox("Store the key in plain text in FreeCAD's settings (not recommended)")
@@ -35,7 +35,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         self.test_button = QtWidgets.QPushButton("Test connection")
         self.test_button.clicked.connect(self.test_connection)
-        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Save | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
 

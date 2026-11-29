@@ -136,6 +136,18 @@ class Client:
     def delete(self, path: str) -> Any:
         return self.request("DELETE", path)
 
+    # -- designs (staff endpoints) ----------------------------------------------------------
+
+    def staff_designs(self, q: str = "", page: int = 0, limit: int = 50, **filters: Any) -> Any:
+        """GET staff/designs: `filters` are the endpoint's own (status, needs, socid, ownership, sort...)."""
+        query = {"q": q or None, "page": page, "limit": limit}
+        query.update(filters)
+        return self.get("designtrace/staff/designs", query)
+
+    def staff_design_overview(self, design_id: int) -> Any:
+        """GET staff/designs/{id}/overview: every component with every revision and file."""
+        return self.get(f"designtrace/staff/designs/{int(design_id)}/overview")
+
     # -- connection test ---------------------------------------------------------------------
 
     def check_connection(self) -> ConnectionReport:

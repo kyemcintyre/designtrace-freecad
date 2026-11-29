@@ -98,6 +98,18 @@ class ApiTest(unittest.TestCase):
             dead.get("status")
         self.assertEqual(ctx.exception.code, 0)
 
+    def test_staff_designs_and_overview_calls(self):
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/designs")] = (200, {"total": 0, "page": 1, "limit": 20, "items": []})
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/designs/7/overview")] = (200, {"id": 7, "tree": [], "roots": []})
+        self.client().staff_designs("lamp", page=1, limit=20, status="active", needs=None)
+        path = Handler.seen[0][1]
+        for part in ("q=lamp", "page=1", "limit=20", "status=active"):
+            self.assertIn(part, path)
+        self.assertNotIn("needs", path)
+        self.client().staff_designs()
+        self.assertNotIn("q=", Handler.seen[1][1])
+        self.assertEqual(self.client().staff_design_overview(7)["id"], 7)
+
     # -- connection test --------------------------------------------------------------------
 
     def routes_ok(self):
