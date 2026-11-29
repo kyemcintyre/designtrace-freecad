@@ -133,6 +133,56 @@ class StorageRedirectTest(unittest.TestCase):
         self.assertIn("will not use", ctx.exception.message)
 
 
+class StreamedUploadTest(unittest.TestCase):
+    """The upload body is sent from a temporary file but must still be one valid JSON document the server can decode."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.got = {}
+        got = cls.got
+
+        class Server(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                got.update(length=len(raw), type=self.headers.get("Content-Type"), chunked=self.headers.get("Transfer-Encoding"), body=json.loads(raw))
+                out = json.dumps({"file_id": 7, "filename": got["body"]["filename"], "sha256": "x"}).encode()
+                self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+
+        cls.server = HTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def upload(self, data: bytes, name="PRT-0001-bracket.FCStd"):
+        import base64
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / name
+            path.write_bytes(data)
+            reply = api.Client(f"http://127.0.0.1:{self.server.server_port}", "key").upload_revision_file(5, path, "source")
+        self.assertEqual(reply["file_id"], 7)
+        self.assertEqual(base64.b64decode(self.got["body"]["filecontent"]), data)
+        self.assertEqual(self.got["body"]["role"], "source")
+        self.assertEqual(self.got["body"]["filename"], name)
+        self.assertEqual(self.got["type"], "application/json")
+        self.assertIsNone(self.got["chunked"], "the length is announced, not chunked")
+
+    def test_pieces_join_into_valid_base64(self):
+        # not a multiple of the piece size or of 3: the padding must only come at the very end
+        self.upload(bytes(range(256)) * (3 * 1024 * 1024 // 256 + 17) + b"xy")
+
+    def test_empty_and_small_files(self):
+        self.upload(b"a")
+        self.upload(b"ab")
+        self.upload(b"abc")
+
+    def test_awkward_names_stay_valid_json(self):
+        self.upload(b"data", 'quote".and\\slash \u00e9.FCStd')
+
+
 class ReplyChecksTest(unittest.TestCase):
     def test_need(self):
         self.assertEqual(api.Client._need({"id": 1, "ref": "X"}, "id", "ref"), {"id": 1, "ref": "X"})

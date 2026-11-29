@@ -76,6 +76,7 @@ class SetItem:
 class PushSet:
     items: list[SetItem] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)  # things to tell the user that do not stop the push
     names: dict[int, str] = field(default_factory=dict)  # component id -> number, for describing removed links
 
     @property
@@ -130,6 +131,11 @@ def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Ma
                 released = links.diff(wanted, base.links)
                 if not released.same:
                     plan.unchanged, plan.new_revision, item.repin, item.diff = "", True, True, released
+        if refs is None and comp.type in LINKED_TYPES and plan.will_push:
+            # The links live in the open document: a file that is not open cannot be read, and a new Draft revision starts without links
+            result.warnings.append(f"{comp.ref} ({path.name}) is not open in FreeCAD, so its links were not read and "
+                                   f"{'its new revision will have none' if plan.new_revision else 'its links are left as they are'}. "
+                                   "Open it and push it again to link it.")
         if plan.blocked:
             result.problems.append(f"{comp.ref}: {plan.blocked}")
         done.add(comp.id)

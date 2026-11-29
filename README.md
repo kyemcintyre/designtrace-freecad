@@ -53,7 +53,7 @@ All three need DesignTrace 0.16 or newer (the write endpoints) and a staff API k
 the design, component and revision write rights.
 
 - **New design...** asks for a name, description and ownership and creates it on the server (customer and project are set in DesignTrace afterwards).
-- **Add document to DesignTrace...** turns the open document into a component: pick the design, the type (guessed
+- **Add document to DesignTrace...** turns the open document into a component: pick the design (the dialog lists up to 200 active designs; type in the search box and press Enter to find others), the type (guessed
   from the document: a TechDraw page is a drawing, an Assembly object an assembly, anything else a part) and a name. The plugin
   creates the component, saves the document in your work folder as `<DSN>/<PRT-0001>-<name>.FCStd`, records which component it is in
   the document's own metadata (`DesignTrace.*` in File > Project information), and pushes it.
@@ -76,7 +76,9 @@ sources of TechDraw views) and keeps DesignTrace's links in step with them, `Use
 - DesignTrace decides what is allowed (a revision cannot be sent for review while a child is still a Draft, and so on);
   its message is shown as it is.
 
-One FreeCAD file is one component. Uploads are base64 in JSON, so the server's PHP upload limits apply.
+One FreeCAD file is one component. Uploads are base64 in JSON, so the server's PHP upload limits apply (about a third more is sent than the file's size). The plugin sends them from a temporary file in pieces, so it does not hold the whole file in memory; the server does.
+
+An assembly or drawing has to be **open in FreeCAD** for its links to be read. If a changed assembly that is linked from the one you push is not open, the Push dialog warns that its links were not read (a new revision of it would start without links); open it and push again.
 
 ## Revision workflow
 

@@ -12,6 +12,7 @@ import hashlib
 import http.client
 import json
 import os
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -106,14 +107,20 @@ class Client:
                 url += "?" + urllib.parse.urlencode(clean)
         return url
 
-    def request(self, method: str, path: str, body: Any = None, query: dict[str, Any] | None = None) -> Any:
-        data = None
+    def request(self, method: str, path: str, body: Any = None, query: dict[str, Any] | None = None,
+                stream: tuple[Any, int] | None = None) -> Any:
+        """`stream` = (open binary file holding a JSON body, its length): sent from disk, so a big upload is never held in memory."""
+        data: Any = None
         headers = {
             "DOLAPIKEY": self.api_key,
             "Accept": "application/json",
             "User-Agent": f"designtrace-freecad/{__version__}",
         }
-        if body is not None:
+        if stream is not None:
+            data = stream[0]
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(int(stream[1]))
+        elif body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self._url(path, query), data=data, headers=headers, method=method)
@@ -284,11 +291,20 @@ class Client:
         return self._create(f"designtrace/staff/components/{int(component_id)}/revisions", body, "revision")
 
     def upload_revision_file(self, revision_id: int, path: str | Path, role: str = "") -> dict[str, Any]:
-        """POST staff/revisions/{id}/files: the file goes up base64 in JSON (the whole file is held in memory)."""
+        """POST staff/revisions/{id}/files: the file goes up base64 in a JSON body. The body is written to a temporary file in pieces
+        and sent from there, so the plugin never holds the whole file (or its base64 text) in memory; the server does decode it whole."""
         path = Path(path)
-        content = base64.b64encode(path.read_bytes()).decode("ascii")
-        return self._need(self.post(f"designtrace/staff/revisions/{int(revision_id)}/files",
-                                    {"filename": path.name, "filecontent": content, "role": role}), "file_id", "filename", "sha256")
+        route = f"designtrace/staff/revisions/{int(revision_id)}/files"
+        with tempfile.TemporaryFile() as body:
+            body.write(f'{{"filename": {json.dumps(path.name)}, "role": {json.dumps(role)}, "filecontent": "'.encode("utf-8"))
+            with open(path, "rb") as src:
+                for chunk in iter(lambda: src.read(3 << 20), b""):  # a multiple of 3 bytes, so the pieces join into one valid base64 text
+                    body.write(base64.b64encode(chunk))
+            body.write(b'"}')
+            length = body.tell()
+            body.seek(0)
+            reply = self.request("POST", route, stream=(body, length))
+        return self._need(reply, "file_id", "filename", "sha256")
 
     def delete_revision_file(self, file_id: int) -> Any:
         return self.delete(f"designtrace/staff/files/{int(file_id)}")

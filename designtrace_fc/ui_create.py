@@ -111,18 +111,28 @@ def create_design(settings: config.Settings, parent) -> dict | None:
 class AddComponentDialog(QtWidgets.QDialog):
     """Pick the design, the type and the name for the open document."""
 
-    def __init__(self, designs: list[model.DesignSummary], suggested_type: str, suggested_label: str, parent=None):
+    def __init__(self, page: model.DesignPage, suggested_type: str, suggested_label: str, parent=None, search=None):
+        """`search(text)` returns a DesignPage for what was typed (None when the call failed); without it there is no search box."""
         super().__init__(parent)
         self.setWindowTitle("Add document to DesignTrace")
+        self._search = search
+        self.designs: list[model.DesignSummary] = []
         self.design = QtWidgets.QComboBox()
-        for d in designs:
-            self.design.addItem(d.title, d.id)
+        self.find = QtWidgets.QLineEdit()
+        self.find.setPlaceholderText("Search designs (number, name, customer) and press Enter")
+        self.find.setVisible(search is not None)
+        self.find.returnPressed.connect(self._do_search)
+        self.shown = QtWidgets.QLabel()
+        self.shown.setWordWrap(True)
+        self._fill(page)
         self.type = _combo(TYPES)
         self.type.setCurrentIndex(max(0, self.type.findData(suggested_type)))
         self.drawing_type = _combo(DRAWING_TYPES)
         self.label = QtWidgets.QLineEdit(suggested_label)
         form = QtWidgets.QFormLayout()
+        form.addRow("Find", self.find)
         form.addRow("Design", self.design)
+        form.addRow("", self.shown)
         form.addRow("Type", self.type)
         self.drawing_row_label = QtWidgets.QLabel("Drawing type")
         form.addRow(self.drawing_row_label, self.drawing_type)
@@ -136,6 +146,25 @@ class AddComponentDialog(QtWidgets.QDialog):
         layout.addLayout(form)
         layout.addWidget(buttons)
         self.setMinimumWidth(380)
+
+    def _fill(self, page: model.DesignPage) -> None:
+        self.designs = list(page.items)
+        self.design.clear()
+        for d in self.designs:
+            self.design.addItem(d.title, d.id)
+        more = page.total > len(page.items)
+        self.shown.setText(f"Showing {len(page.items)} of {page.total} designs. Search to find the others." if more else "")
+        self.shown.setVisible(more)
+
+    def _do_search(self) -> None:
+        if self._search is None:
+            return
+        page = self._search(self.find.text().strip())
+        if page is not None:
+            self._fill(page)
+
+    def design_ref(self) -> str:
+        return next((d.ref for d in self.designs if d.id == self.design.currentData()), "")
 
     def _type_changed(self) -> None:
         show = self.type.currentData() == "drawing"
@@ -174,7 +203,12 @@ def add_document(settings: config.Settings, parent, design_id: int | None = None
     if raw is None:
         return None
     page = model.DesignPage.parse(raw)
-    dlg = AddComponentDialog(page.items, binding.guess_component_type(docs.type_ids(doc)), doc.Label, parent)
+
+    def search(text: str) -> model.DesignPage | None:
+        found = run_call(parent, client.staff_designs, text, 0, 200, status="active")
+        return None if found is None else model.DesignPage.parse(found)
+
+    dlg = AddComponentDialog(page, binding.guess_component_type(docs.type_ids(doc)), doc.Label, parent, search)
     if design_id is not None and dlg.design.findData(design_id) >= 0:
         dlg.design.setCurrentIndex(dlg.design.findData(design_id))
     if not dlg.exec():
@@ -183,7 +217,7 @@ def add_document(settings: config.Settings, parent, design_id: int | None = None
     created = run_call(parent, client.create_component, v["design_id"], v["type"], v["label"], v["drawing_type"])
     if created is None:
         return None
-    design_ref = next((d.ref for d in page.items if d.id == v["design_id"]), "")
+    design_ref = dlg.design_ref()
     b = binding.Binding(client.base_url, v["design_id"], design_ref, int(created["id"]), created["ref"], v["type"])
     target = Path(settings.work_folder) / design_ref / binding.file_name_for(b.component_ref, v["label"])
     try:
@@ -219,6 +253,7 @@ def describe_set(pset: pushset.PushSet) -> str:
             lines += ["    " + text for text in item.diff.lines(pset.names)]
         lines += [f"    warning: {w}" for w in plan.warnings]
         blocks.append("\n".join(lines))
+    blocks += [f"warning: {w}" for w in pset.warnings]
     return "\n\n".join(blocks)
 
 
