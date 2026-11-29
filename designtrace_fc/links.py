@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Turn the links found in a FreeCAD document into DesignTrace links. Pure Python, no FreeCAD.
 
 A document's references (other files it links to) are found by `docs.references()`. Each one is resolved to a

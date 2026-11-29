@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Start and stop the CAD timer for the open document's component, and log the time to DesignTrace."""
 
 from __future__ import annotations

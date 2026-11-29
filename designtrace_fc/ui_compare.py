@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Files of two revisions side by side, from GET staff/components/{id}/compare."""
 
 from __future__ import annotations

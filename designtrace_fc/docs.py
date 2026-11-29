@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """The only place that touches FreeCAD documents for binding and saving. FreeCAD is imported lazily."""
 
 from __future__ import annotations

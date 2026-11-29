@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Read-only browser dock: the server's designs, and the component tree of the one you pick.
 
 Network calls run on the GUI thread behind a wait cursor (the client times out after 30 s).

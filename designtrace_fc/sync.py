@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Pull: work out what to download for a revision (and everything it pins), then download it.
 
 Layout: <work folder>/<design ref>/<file name>, one flat folder per design, so FreeCAD's relative links

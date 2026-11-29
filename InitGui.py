@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """DesignTrace workbench: registers the workbench and its commands in the FreeCAD GUI."""
 
 import os

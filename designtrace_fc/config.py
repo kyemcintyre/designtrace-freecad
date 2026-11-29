@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Settings: server address in FreeCAD's parameters, API key in the OS keyring.
 
 The API key is read from, in order: the DESIGNTRACE_API_KEY environment variable, the OS keyring

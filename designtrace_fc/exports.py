@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Presentation files (STEP, STL, 3MF, PDF) made from a document and uploaded next to its source. Pure Python.
 
 The export itself is FreeCAD's (docs.export); this decides which formats suit a component and checks the upload.
