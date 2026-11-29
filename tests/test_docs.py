@@ -76,5 +76,20 @@ class SaveTest(unittest.TestCase):
             docs.save(FakeDoc(filename=""))
 
 
+class ReferenceMapTest(unittest.TestCase):
+    def test_walks_open_documents_and_skips_closed_ones(self):
+        from unittest import mock
+
+        a, b = FakeDoc("A", "/w/ASM-0001-a.FCStd"), FakeDoc("B", "/w/ASM-0002-b.FCStd")
+        by_doc = {"A": [types.SimpleNamespace(path=b.FileName), types.SimpleNamespace(path="/w/closed.FCStd")],
+                  "B": [types.SimpleNamespace(path=a.FileName)]}  # a cycle must not loop forever
+        opened = {b.FileName: b, a.FileName: a}
+        with mock.patch.object(docs, "references", lambda d: by_doc[d.Name]), \
+                mock.patch.object(docs, "loaded_document", lambda p: opened.get(str(p))):
+            found = docs.reference_map(a)
+        self.assertEqual(set(found), {docs.path_key(a.FileName), docs.path_key(b.FileName)})
+        self.assertNotIn(docs.path_key("/w/closed.FCStd"), found)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -317,14 +317,15 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
         return None
 
-    refs_by_path = docs.reference_map(doc)  # read here: FreeCAD documents are not touched from the worker thread
+    refs_by_path = docs.reference_map(doc)  # read here: FreeCAD documents and settings are not touched from the worker thread
+    work_folder = settings.work_folder
 
     def build():
         overviews = pushset.Overviews(client)
         component = overviews.by_id(b.design_id).components.get(b.component_id)
         if component is None:
             raise sync.SyncError(f"{b.component_ref} is no longer in {b.design_ref} on the server")
-        manifest = sync.Manifest.load(settings.work_folder, client.base_url)
+        manifest = sync.Manifest.load(work_folder, client.base_url)
         return manifest, pushset.plan_set(path, component, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p)))
 
     built = run_call(parent, build)
