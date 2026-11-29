@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.FCStd
+*.FCStd1
+*.step
+*.stp
+*.stl
+*.3mf
+.venv/
+.pytest_cache/
+dist/

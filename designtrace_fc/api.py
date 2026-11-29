@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Small client for DesignTrace's REST API (Dolibarr: /api/index.php/designtrace/...).
+
+Uses only the standard library so it runs inside FreeCAD's bundled Python. TLS is always
+verified; plain http is only accepted for localhost, because the API key travels in a header.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import __version__
+
+API_PATH = "/api/index.php"
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+DEFAULT_TIMEOUT = 30
+
+
+class ApiError(Exception):
+    """The server answered with an error, or could not be reached (code 0)."""
+
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+    def __str__(self) -> str:
+        return f"{self.code}: {self.message}" if self.code else self.message
+
+
+def normalise_url(url: str) -> str:
+    """Return the Dolibarr base URL: no trailing slash, no /api/index.php, https unless localhost."""
+    url = (url or "").strip()
+    if not url:
+        raise ValueError("Enter the address of your Dolibarr server")
+    if "://" not in url:
+        url = "https://" + url
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("The address must start with https:// and name a host")
+    if parts.scheme == "http" and parts.hostname.lower() not in LOCAL_HOSTS:
+        raise ValueError("Use https:// (plain http is only accepted for localhost)")
+    path = parts.path.rstrip("/")
+    for suffix in ("/api/index.php", "/api"):
+        if path.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", "")).rstrip("/")
+
+
+@dataclass
+class ConnectionReport:
+    ok: bool = False
+    login: str = ""
+    dolibarr_version: str = ""
+    steps: list[tuple[str, bool, str]] = field(default_factory=list)
+
+    def add(self, name: str, ok: bool, detail: str = "") -> None:
+        self.steps.append((name, ok, detail))
+
+    def summary(self) -> str:
+        lines = [f"{'OK  ' if ok else 'FAIL'} {name}" + (f": {detail}" if detail else "") for name, ok, detail in self.steps]
+        return "\n".join(lines)
+
+
+class Client:
+    def __init__(self, base_url: str, api_key: str, timeout: int = DEFAULT_TIMEOUT):
+        self.base_url = normalise_url(base_url)
+        self.api_key = (api_key or "").strip()
+        if not self.api_key:
+            raise ValueError("Enter your Dolibarr API key")
+        self.timeout = timeout
+
+    # -- low level ---------------------------------------------------------------------------
+
+    def _url(self, path: str, query: dict[str, Any] | None = None) -> str:
+        url = f"{self.base_url}{API_PATH}/{path.lstrip('/')}"
+        if query:
+            clean = {k: v for k, v in query.items() if v is not None}
+            if clean:
+                url += "?" + urllib.parse.urlencode(clean)
+        return url
+
+    def request(self, method: str, path: str, body: Any = None, query: dict[str, Any] | None = None) -> Any:
+        data = None
+        headers = {
+            "DOLAPIKEY": self.api_key,
+            "Accept": "application/json",
+            "User-Agent": f"designtrace-freecad/{__version__}",
+        }
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self._url(path, query), data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            raise self._error_from_http(exc) from None
+        except urllib.error.URLError as exc:
+            raise ApiError(0, f"Cannot reach the server: {exc.reason}") from None
+        except (TimeoutError, OSError) as exc:
+            raise ApiError(0, f"Cannot reach the server: {exc}") from None
+        if not raw:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except ValueError:
+            raise ApiError(0, "The server answered with something that is not JSON (is the address right?)") from None
+
+    @staticmethod
+    def _error_from_http(exc: urllib.error.HTTPError) -> ApiError:
+        message = exc.reason or "Error"
+        try:
+            payload = json.loads(exc.read().decode("utf-8"))
+            error = payload.get("error", {}) if isinstance(payload, dict) else {}
+            message = error.get("message") or message
+        except (ValueError, OSError):
+            pass
+        return ApiError(exc.code, str(message))
+
+    def get(self, path: str, query: dict[str, Any] | None = None) -> Any:
+        return self.request("GET", path, query=query)
+
+    def post(self, path: str, body: Any = None) -> Any:
+        return self.request("POST", path, body=body if body is not None else {})
+
+    def put(self, path: str, body: Any = None) -> Any:
+        return self.request("PUT", path, body=body if body is not None else {})
+
+    def delete(self, path: str) -> Any:
+        return self.request("DELETE", path)
+
+    # -- connection test ---------------------------------------------------------------------
+
+    def check_connection(self) -> ConnectionReport:
+        """Check the server, the key and the DesignTrace rights, stopping at the first failure."""
+        report = ConnectionReport()
+        try:
+            status = self.get("status")
+            version = (status or {}).get("success", {}).get("dolibarr_version", "") if isinstance(status, dict) else ""
+            report.dolibarr_version = str(version)
+            report.add("Server answers", True, f"Dolibarr {version}" if version else "")
+        except ApiError as exc:
+            report.add("Server answers", False, str(exc))
+            return report
+
+        try:
+            info = self.get("users/info")
+            report.login = str((info or {}).get("login", "")) if isinstance(info, dict) else ""
+            report.add("API key accepted", True, f"user {report.login}" if report.login else "")
+        except ApiError as exc:
+            hint = " (check the key, and that the user can use the API)" if exc.code in (401, 403) else ""
+            report.add("API key accepted", False, f"{exc}{hint}")
+            return report
+
+        try:
+            self.get("designtrace/staff/triage")
+            report.add("DesignTrace rights", True, "can read designs")
+        except ApiError as exc:
+            if exc.code == 404:
+                hint = "the DesignTrace module is not enabled or its API is not available"
+            elif exc.code == 403:
+                hint = f"{exc.message} (give this user the DesignTrace design rights)"
+            else:
+                hint = str(exc)
+            report.add("DesignTrace rights", False, hint)
+            return report
+
+        report.ok = True
+        return report

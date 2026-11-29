@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>DesignTrace</name>
+  <description>Sync FreeCAD designs, parts and assemblies with DesignTrace (Dolibarr): revisions, files and links.</description>
+  <version>0.0.1</version>
+  <date>2026-11-29</date>
+  <!-- TODO: replace the placeholder with Kye's real contact address before publishing -->
+  <maintainer email="CHANGE-ME@example.invalid">Kye McIntyre</maintainer>
+  <license file="LICENSE">GPL-3.0-or-later</license>
+  <url type="repository" branch="main">https://github.com/kyemcintyre/designtrace-freecad</url>
+  <url type="bugtracker">https://github.com/kyemcintyre/designtrace-freecad/issues</url>
+  <icon>Resources/designtrace.svg</icon>
+  <content>
+    <workbench>
+      <classname>DesignTraceWorkbench</classname>
+      <name>DesignTrace</name>
+      <description>Connect FreeCAD to a DesignTrace server.</description>
+      <freecadmin>1.1.0</freecadmin>
+      <tag>PLM</tag>
+      <tag>revision control</tag>
+    </workbench>
+  </content>
+</package>

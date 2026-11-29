@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import json
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+from designtrace_fc import api
+
+
+class Handler(BaseHTTPRequestHandler):
+    routes: dict = {}
+    seen: list = []
+
+    def log_message(self, *args):
+        pass
+
+    def _handle(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode() if length else ""
+        Handler.seen.append((self.command, self.path, self.headers.get("DOLAPIKEY"), body))
+        path = self.path.split("?")[0]
+        status, payload = Handler.routes.get((self.command, path), (404, {"error": {"code": 404, "message": "Not found"}}))
+        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    do_GET = do_POST = do_PUT = do_DELETE = _handle
+
+
+class ApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = HTTPServer(("127.0.0.1", 0), Handler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_port}"
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+
+    def setUp(self):
+        Handler.routes = {}
+        Handler.seen = []
+
+    def client(self, key="secret"):
+        return api.Client(self.base, key, timeout=5)
+
+    # -- normalise_url ----------------------------------------------------------------------
+
+    def test_normalise_url(self):
+        self.assertEqual(api.normalise_url("dolibarr.example.com"), "https://dolibarr.example.com")
+        self.assertEqual(api.normalise_url(" https://d.example.com/ "), "https://d.example.com")
+        self.assertEqual(api.normalise_url("https://d.example.com/api/index.php"), "https://d.example.com")
+        self.assertEqual(api.normalise_url("https://d.example.com/erp/api/index.php/"), "https://d.example.com/erp")
+        self.assertEqual(api.normalise_url("http://localhost:8080"), "http://localhost:8080")
+
+    def test_normalise_url_refuses_bad_input(self):
+        for bad in ("", "  ", "ftp://x.example.com", "http://dolibarr.example.com"):
+            with self.assertRaises(ValueError, msg=bad):
+                api.normalise_url(bad)
+
+    def test_client_needs_a_key(self):
+        with self.assertRaises(ValueError):
+            api.Client(self.base, "  ")
+
+    # -- requests ---------------------------------------------------------------------------
+
+    def test_sends_the_key_and_decodes_json(self):
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/triage")] = (200, {"counts": {}})
+        self.assertEqual(self.client("abc123").get("designtrace/staff/triage"), {"counts": {}})
+        self.assertEqual(Handler.seen[0][2], "abc123")
+
+    def test_post_sends_json_body_and_query_skips_none(self):
+        Handler.routes[("POST", "/api/index.php/designtrace/staff/designs")] = (200, {"id": 7, "ref": "DSN-0007"})
+        self.assertEqual(self.client().post("designtrace/staff/designs", {"label": "x"})["ref"], "DSN-0007")
+        self.assertEqual(json.loads(Handler.seen[0][3]), {"label": "x"})
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/designs")] = (200, {"items": []})
+        self.client().get("designtrace/staff/designs", {"q": "lamp", "socid": None})
+        self.assertTrue(Handler.seen[1][1].endswith("?q=lamp"))
+
+    def test_error_message_comes_from_the_server(self):
+        Handler.routes[("POST", "/api/index.php/designtrace/staff/revisions/5/submit")] = (409, {"error": {"code": 409, "message": "Not a Draft"}})
+        with self.assertRaises(api.ApiError) as ctx:
+            self.client().post("designtrace/staff/revisions/5/submit")
+        self.assertEqual((ctx.exception.code, ctx.exception.message), (409, "Not a Draft"))
+
+    def test_not_json_is_reported(self):
+        Handler.routes[("GET", "/api/index.php/status")] = (200, b"<html>login</html>")
+        with self.assertRaises(api.ApiError) as ctx:
+            self.client().get("status")
+        self.assertIn("not JSON", ctx.exception.message)
+
+    def test_unreachable_server(self):
+        dead = api.Client("http://127.0.0.1:9", "k", timeout=2)
+        with self.assertRaises(api.ApiError) as ctx:
+            dead.get("status")
+        self.assertEqual(ctx.exception.code, 0)
+
+    # -- connection test --------------------------------------------------------------------
+
+    def routes_ok(self):
+        Handler.routes[("GET", "/api/index.php/status")] = (200, {"success": {"code": 200, "dolibarr_version": "24.0.2"}})
+        Handler.routes[("GET", "/api/index.php/users/info")] = (200, {"login": "kye"})
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/triage")] = (200, {"counts": {}})
+
+    def test_connection_ok(self):
+        self.routes_ok()
+        report = self.client().check_connection()
+        self.assertTrue(report.ok)
+        self.assertEqual((report.login, report.dolibarr_version), ("kye", "24.0.2"))
+        self.assertEqual(len(report.steps), 3)
+
+    def test_connection_stops_at_a_bad_key(self):
+        self.routes_ok()
+        Handler.routes[("GET", "/api/index.php/users/info")] = (401, {"error": {"code": 401, "message": "Unauthorized"}})
+        report = self.client().check_connection()
+        self.assertFalse(report.ok)
+        self.assertEqual([s[1] for s in report.steps], [True, False])
+        self.assertIn("check the key", report.steps[-1][2])
+
+    def test_connection_reports_missing_rights_and_module(self):
+        self.routes_ok()
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/triage")] = (403, {"error": {"code": 403, "message": 'Needs the DesignTrace right "design read"'}})
+        report = self.client().check_connection()
+        self.assertFalse(report.ok)
+        self.assertIn("design rights", report.steps[-1][2])
+        Handler.routes.pop(("GET", "/api/index.php/designtrace/staff/triage"))
+        report = self.client().check_connection()
+        self.assertIn("not enabled", report.steps[-1][2])
+
+
+if __name__ == "__main__":
+    unittest.main()

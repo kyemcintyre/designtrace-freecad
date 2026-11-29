@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Settings dialog: server address, API key, and a connection test. Needs FreeCAD's Qt."""
+
+from __future__ import annotations
+
+from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
+
+from . import api, config
+
+
+class SettingsDialog(QtWidgets.QDialog):
+    def __init__(self, settings: config.Settings | None = None, parent=None):
+        super().__init__(parent)
+        self.settings = settings or config.Settings()
+        self.setWindowTitle("DesignTrace settings")
+        self.setMinimumWidth(480)
+
+        self.url_edit = QtWidgets.QLineEdit(self.settings.url)
+        self.url_edit.setPlaceholderText("https://dolibarr.example.com")
+        self.key_edit = QtWidgets.QLineEdit()
+        self.key_edit.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.key_note = QtWidgets.QLabel()
+        self.key_note.setWordWrap(True)
+        self.plain_check = QtWidgets.QCheckBox("Store the key in plain text in FreeCAD's settings (not recommended)")
+        self.plain_check.setChecked(self.settings.plaintext_allowed)
+        self.result = QtWidgets.QPlainTextEdit()
+        self.result.setReadOnly(True)
+        self.result.setMaximumHeight(110)
+
+        form = QtWidgets.QFormLayout()
+        form.addRow("Server address", self.url_edit)
+        form.addRow("API key", self.key_edit)
+        form.addRow("", self.key_note)
+        form.addRow("", self.plain_check)
+
+        self.test_button = QtWidgets.QPushButton("Test connection")
+        self.test_button.clicked.connect(self.test_connection)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.save)
+        buttons.rejected.connect(self.reject)
+
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(self.test_button)
+        layout.addWidget(self.result)
+        layout.addWidget(buttons)
+        self.refresh_key_note()
+
+    def refresh_key_note(self) -> None:
+        source = self.settings.key_source()
+        text = {
+            "environment": "The key comes from the DESIGNTRACE_API_KEY environment variable.",
+            "keyring": "A key is saved in the OS keyring. Type a new one to replace it.",
+            "plaintext": "A key is saved in FreeCAD's settings. Type a new one to replace it.",
+            "": "No key saved." if self.settings.keyring_available else "No key saved, and no OS keyring is available (see README).",
+        }[source]
+        self.key_note.setText(text)
+
+    def _apply_inputs(self) -> str:
+        """Save the address and option, and the key if one was typed. Returns where a typed key went."""
+        self.settings.url = self.url_edit.text()
+        self.settings.plaintext_allowed = self.plain_check.isChecked()
+        typed = self.key_edit.text().strip()
+        return self.settings.set_api_key(typed) if typed else ""
+
+    def test_connection(self) -> None:
+        try:
+            self._apply_inputs()
+            client = api.Client(self.settings.url, self.settings.get_api_key())
+        except (ValueError, config.KeyUnavailable) as exc:
+            self.result.setPlainText(str(exc))
+            return
+        self.test_button.setEnabled(False)
+        self.result.setPlainText("Testing...")
+        QtWidgets.QApplication.processEvents()
+        try:
+            report = client.check_connection()
+        finally:
+            self.test_button.setEnabled(True)
+        self.result.setPlainText(report.summary() + ("\n\nConnected." if report.ok else ""))
+        self.key_edit.clear()
+        self.refresh_key_note()
+
+    def save(self) -> None:
+        try:
+            self._apply_inputs()
+        except (ValueError, config.KeyUnavailable) as exc:
+            QtWidgets.QMessageBox.warning(self, "DesignTrace", str(exc))
+            return
+        self.accept()
