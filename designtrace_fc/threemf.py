@@ -39,9 +39,11 @@ def safe_name(label: str) -> str:
 
 
 def clean_label(label: str, is_link: bool = False) -> str:
-    """A link's label without its trailing '_Link'."""
-    if is_link and label.endswith("_Link") and len(label) > 5:
-        return label[:-5]
+    """A link's label without its trailing '_Link' (or '_Link001': FreeCAD numbers a repeated label)."""
+    if is_link:
+        cleaned = re.sub(r"_Link\d*$", "", label)
+        if cleaned:
+            return cleaned
     return label
 
 
