@@ -130,7 +130,14 @@ panels were also run headless with PySide6 against a stub server (`QT_QPA_PLATFO
 
 ## Licence
 
-GPL-3.0-or-later, as DesignTrace.
+Dual licensed, by Kye McIntyre (Kye's Workshop):
+
+- **GPL-3.0-or-later** (`LICENSE`): free to use, change and share under the GPL's terms, including that anything you distribute
+  that is based on it must be GPL too.
+- **Commercial licence** (`COMMERCIAL-LICENSE.md`): for using it without the GPL's conditions, for example inside a product or
+  service you do not want to open-source. Contact info@kyemcintyre.net.
+
+You may choose either. Contributions need the agreement described in `CONTRIBUTING.md`.
 
 ## Releases (maintainers)
 

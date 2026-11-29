@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Dialogs for creating a design, adding the open document as a component, and pushing it."""
 
 from __future__ import annotations

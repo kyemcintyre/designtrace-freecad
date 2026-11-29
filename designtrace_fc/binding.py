@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Which DesignTrace component a FreeCAD document is, kept in the document's own metadata (Doc.Meta).
 
 Pure Python: `meta` is the dict FreeCAD gives as `doc.Meta`.

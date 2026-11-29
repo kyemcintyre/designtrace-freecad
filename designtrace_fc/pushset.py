@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Push a document together with the changed files it links to, children first, then sync the links.
 
 Pure Python: the document's references come from a `get_refs(path)` callable (FreeCAD-facing, see docs.py).

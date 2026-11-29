@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """What the browser shows, parsed from DesignTrace's staff API. No FreeCAD or Qt in here."""
 
 from __future__ import annotations
