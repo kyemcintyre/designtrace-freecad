@@ -40,6 +40,17 @@ def has_unsaved_changes(doc) -> bool:
         return True
 
 
+def mark_saved(doc) -> None:
+    """Clear the GUI's modified flag after a save made from Python. FreeCAD only clears it for its own Save command (Std_Save), so without
+    this every later has_unsaved_changes() stays True and every push would save again, changing the file's bytes each time."""
+    try:
+        import FreeCADGui
+
+        FreeCADGui.getDocument(doc.Name).Modified = False
+    except Exception:  # no GUI document (headless): nothing to clear
+        pass
+
+
 def save(doc, force: bool = False) -> str:
     """Save in place unless nothing changed (every FreeCAD save alters the file, which would hide "unchanged");
     returns the file name. Raises ValueError for a document that was never saved."""
@@ -47,12 +58,14 @@ def save(doc, force: bool = False) -> str:
         raise ValueError("Save the document first (File > Save), then try again.")
     if force or has_unsaved_changes(doc):
         doc.save()
+        mark_saved(doc)
     return doc.FileName
 
 
 def save_as(doc, path: str | Path) -> str:
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     doc.saveAs(str(path))
+    mark_saved(doc)
     return doc.FileName
 
 
@@ -128,6 +141,7 @@ def save_linked_changes(doc) -> list[str]:
             todo.append(other)
             if has_unsaved_changes(other):
                 other.save()
+                mark_saved(other)
                 saved.append(other.FileName)
     return saved
 
