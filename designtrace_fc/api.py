@@ -168,6 +168,35 @@ class Client:
     def delete(self, path: str) -> Any:
         return self.request("DELETE", path)
 
+    def _storage_request(self, location: str) -> urllib.request.Request:
+        """The request for the presigned link DesignTrace redirects a file in S3 to. It never carries the API key: the link itself
+        is the credential (signed and short-lived), and the bucket is another host."""
+        parts = urllib.parse.urlsplit(location)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ApiError(0, f"The server sent the download to an address this plugin will not use: {location[:80]}")
+        return urllib.request.Request(location, headers={"Accept": "*/*", "User-Agent": f"designtrace-freecad/{__version__}"}, method="GET")
+
+    def _open_download(self, req: urllib.request.Request) -> tuple[Any, str]:
+        """Open the download and return (response, announced SHA-256). A file kept in S3 is answered with a 307 to a presigned link
+        (header X-DesignTrace-Storage: s3), which is followed once, without the API key. Any other redirect is refused."""
+        try:
+            resp = _OPENER.open(req, timeout=self.timeout)
+            return resp, (resp.headers.get("X-Content-SHA256") or "").strip().lower()
+        except urllib.error.HTTPError as exc:
+            location = exc.headers.get("Location", "") if exc.headers else ""
+            stored = exc.code == 307 and (exc.headers.get("X-DesignTrace-Storage", "") if exc.headers else "").lower() == "s3" and location
+            announced = (exc.headers.get("X-Content-SHA256") or "").strip().lower() if exc.headers else ""
+            if not stored:
+                raise
+            exc.close()
+        try:
+            return _OPENER.open(self._storage_request(location), timeout=self.timeout), announced
+        except urllib.error.HTTPError as exc:
+            try:
+                raise ApiError(exc.code, f"The file store refused the download ({exc.code} {exc.reason}); the link may have expired, so try again.") from None
+            finally:
+                exc.close()
+
     def download_file(self, file_id: int, dest: str | Path, expected_sha256: str = "") -> str:
         """Stream GET staff/files/{id}/content to `dest` and return its SHA-256.
 
@@ -181,8 +210,8 @@ class Client:
         req = urllib.request.Request(self._url(f"designtrace/staff/files/{int(file_id)}/content"), headers=headers, method="GET")
         try:
             digest = hashlib.sha256()
-            with _OPENER.open(req, timeout=self.timeout) as resp:
-                announced = (resp.headers.get("X-Content-SHA256") or "").strip().lower()
+            resp, announced = self._open_download(req)
+            with resp:
                 with open(part, "wb") as out:
                     for chunk in iter(lambda: resp.read(1 << 16), b""):
                         digest.update(chunk)
@@ -198,7 +227,7 @@ class Client:
             raise self._error_from_http(exc) from None
         except urllib.error.URLError as exc:
             raise ApiError(0, f"Cannot reach the server: {exc.reason}") from None
-        except (TimeoutError, OSError) as exc:
+        except (http.client.HTTPException, OSError) as exc:
             raise ApiError(0, f"Download failed: {exc}") from None
         finally:
             try:

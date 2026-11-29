@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Regression tests for the code review: key leaking on redirects, unsafe names, damaged manifests, odd server replies, old servers, renamed files."""
 
+import hashlib
 import json
 import tempfile
 import threading
@@ -56,6 +57,80 @@ class RedirectTest(unittest.TestCase):
             c.download_file(1, Path(d) / "x.FCStd")
         self.assertEqual(ctx.exception.code, 307)
         self.assertNotIn("key", self.seen, "the redirect target must not have been called")
+
+
+class StorageRedirectTest(unittest.TestCase):
+    """DesignTrace answers a file kept in S3 with a 307 to a presigned link: followed once, never with the API key."""
+
+    DATA = b"file in the bucket"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.seen = {}
+        seen = cls.seen
+        cls.mode = {"storage": "s3", "digest": hashlib.sha256(cls.DATA).hexdigest(), "location": None}
+
+        class Bucket(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                seen["key"] = self.headers.get("DOLAPIKEY")
+                seen["path"] = self.path
+                self.send_response(200); self.send_header("Content-Length", str(len(cls.DATA))); self.end_headers(); self.wfile.write(cls.DATA)
+
+        cls.bucket = HTTPServer(("127.0.0.1", 0), Bucket)
+
+        class Dolibarr(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                self.send_response(307)
+                self.send_header("Location", cls.mode["location"] or f"http://127.0.0.1:{cls.bucket.server_port}/obj?X-Amz-Signature=abc")
+                if cls.mode["storage"]:
+                    self.send_header("X-DesignTrace-Storage", cls.mode["storage"])
+                self.send_header("X-Content-SHA256", cls.mode["digest"])
+                self.send_header("Content-Length", "0"); self.end_headers()
+
+        cls.dolibarr = HTTPServer(("127.0.0.1", 0), Dolibarr)
+        for srv in (cls.bucket, cls.dolibarr):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for srv in (cls.bucket, cls.dolibarr):
+            srv.shutdown()
+            srv.server_close()
+
+    def setUp(self):
+        self.seen.clear()
+        self.mode.update(storage="s3", digest=hashlib.sha256(self.DATA).hexdigest(), location=None)
+        self.client = api.Client(f"http://127.0.0.1:{self.dolibarr.server_port}", "SECRET")
+
+    def test_followed_once_without_the_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            sha = self.client.download_file(1, Path(d) / "x.FCStd", hashlib.sha256(self.DATA).hexdigest())
+            self.assertEqual((Path(d) / "x.FCStd").read_bytes(), self.DATA)
+        self.assertEqual(sha, hashlib.sha256(self.DATA).hexdigest())
+        self.assertIsNone(self.seen["key"], "the bucket must never see the API key")
+        self.assertIn("X-Amz-Signature=abc", self.seen["path"])
+
+    def test_checked_against_the_digest_dolibarr_announced(self):
+        self.mode["digest"] = "0" * 64
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(api.ApiError) as ctx:
+            self.client.download_file(1, Path(d) / "x.FCStd")
+        self.assertIn("corrupted", ctx.exception.message)
+        self.assertFalse((Path(d) / "x.FCStd").exists())
+
+    def test_a_redirect_that_is_not_storage_is_still_refused(self):
+        self.mode["storage"] = None
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(api.ApiError) as ctx:
+            self.client.download_file(1, Path(d) / "x.FCStd")
+        self.assertEqual(ctx.exception.code, 307)
+        self.assertNotIn("key", self.seen)
+
+    def test_other_schemes_are_refused(self):
+        self.mode["location"] = "file:///etc/passwd"
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(api.ApiError) as ctx:
+            self.client.download_file(1, Path(d) / "x.FCStd")
+        self.assertIn("will not use", ctx.exception.message)
 
 
 class ReplyChecksTest(unittest.TestCase):
