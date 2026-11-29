@@ -29,7 +29,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.key_note.setWordWrap(True)
         self.plain_check = QtWidgets.QCheckBox("Store the key in plain text in FreeCAD's settings (not recommended)")
         self.plain_check.setChecked(self.settings.plaintext_allowed)
-        self.hardware_check = QtWidgets.QCheckBox("Include hardware (parts linked from another folder) in pushed 3MF files")
+        self.hardware_check = QtWidgets.QCheckBox("Include hardware (parts linked from another folder) in pushed STEP, STL and 3MF files")
         self.hardware_check.setChecked(self.settings.include_hardware)
         self.result = QtWidgets.QPlainTextEdit()
         self.result.setReadOnly(True)

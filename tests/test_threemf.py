@@ -19,6 +19,10 @@ class NamingTest(unittest.TestCase):
     def test_names_are_safe_and_unique(self):
         self.assertEqual(threemf.part_names(["A/B", "Leg", "Leg", "Leg", ""]), ["A_B", "Leg", "Leg_2", "Leg_3", "Part"])
 
+    def test_case_and_trailing_dots(self):
+        self.assertEqual(threemf.part_names(["Lid", "lid", "Lid"]), ["Lid", "lid_2", "Lid_3"])
+        self.assertEqual(threemf.part_names(["a. ", "A"]), ["a", "A_2"])
+
 
 class MeshTest(unittest.TestCase):
     def test_merges_vertices_and_drops_degenerates(self):

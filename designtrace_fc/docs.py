@@ -186,26 +186,78 @@ def export(source: str | Path, fmt: str, outdir: str | Path) -> Path:
         import TechDrawGui
 
         TechDrawGui.exportPageAsPdf(pages[0], str(out))
+        return out
+    objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
+    if not objs:
+        raise ExportError("nothing visible to export")
+    from . import config
+
+    shapes, hardware, _noshape = gather_shapes(objs, config.Settings().include_hardware, visible_only=True)
+    if fmt == "3mf" or hardware:   # hardware left out: the file is made from the parts that remain, so it is left out of every format
+        if not shapes:
+            raise ExportError("no solid shapes to export")
+        _write_shapes(shapes, fmt, out)
+    elif fmt == "step":
+        import Import
+
+        Import.export(objs, str(out))
     else:
-        objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
-        if not objs:
-            raise ExportError("nothing visible to export")
-        if fmt == "step":
-            import Import
+        import Mesh
 
-            Import.export(objs, str(out))
-        elif fmt == "3mf":
-            from . import config, threemf
-
-            parts, _hardware, _noshape = gather_parts(objs, config.Settings().include_hardware)
-            if not parts:
-                raise ExportError("no solid shapes to export")
-            threemf.write_3mf(out, parts)
-        else:
-            import Mesh
-
-            Mesh.export(objs, str(out))
+        Mesh.export(objs, str(out))
     return out
+
+
+def _mesh_of(shape):
+    import MeshPart
+
+    return MeshPart.meshFromShape(Shape=shape, LinearDeflection=0.1, AngularDeflection=0.5)
+
+
+def _write_shapes(shapes, fmt: str, target: Path) -> None:
+    """One file from named shapes: a 3MF with an object per part, a STEP with a named product per part, a binary STL."""
+    if fmt == "3mf":
+        from . import threemf
+
+        parts = []
+        for name, shape in shapes:
+            points, triangles = shape.tessellate(TESSELLATION_TOLERANCE)
+            verts, tris = threemf.merge_mesh(points, triangles)
+            parts.append((name, verts, tris))
+        threemf.write_3mf(target, parts)
+    elif fmt == "step":
+        _write_step(shapes, target)
+    else:
+        import Mesh
+
+        mesh = Mesh.Mesh()
+        for _name, shape in shapes:
+            mesh.addMesh(_mesh_of(shape))
+        mesh.write(str(target))
+
+
+def _write_step(shapes, target: Path) -> None:
+    """STEP through core's exporter from a scratch document, so each part keeps its name (a bare shape export drops it)."""
+    import FreeCAD
+    import Import
+
+    previous = FreeCAD.ActiveDocument
+    scratch = FreeCAD.newDocument("DesignTraceExport", hidden=True)
+    try:
+        feats = []
+        for name, shape in shapes:
+            feat = scratch.addObject("Part::Feature", "Part")
+            feat.Label = name
+            feat.Shape = shape
+            feats.append(feat)
+        Import.export(feats, str(target))
+    finally:
+        FreeCAD.closeDocument(scratch.Name)
+        if previous is not None:
+            try:
+                FreeCAD.setActiveDocument(previous.Name)
+            except Exception:
+                pass
 
 
 # -- named parts for 3MF ---------------------------------------------------------------------------
@@ -247,10 +299,11 @@ def is_foreign_link(obj) -> bool:
     return False
 
 
-def gather_parts(objs, include_hardware: bool = False):
-    """Open assemblies, parts and groups; every solid inside becomes one named part at its assembled position.
+def gather_shapes(objs, include_hardware: bool = False, visible_only: bool = False):
+    """Open assemblies, parts and groups; every solid inside becomes one named shape at its assembled position.
+    With `visible_only`, a hidden object inside a container is left out (construction bodies, say).
 
-    Returns (parts [(name, vertices, triangles)], hardware labels skipped, labels with no solid shape).
+    Returns (shapes [(name, shape)], hardware labels skipped, labels with no solid shape).
     """
     from . import threemf
 
@@ -260,6 +313,8 @@ def gather_parts(objs, include_hardware: bool = False):
         if obj.TypeId in CONTAINERS:
             for child in getattr(obj, "Group", []):
                 if child.TypeId in SKIPPED_CHILDREN or child.TypeId.startswith("Sketcher"):
+                    continue
+                if visible_only and not getattr(child, "Visibility", True):
                     continue
                 walk(root, child, sub + child.Name + ".", False)
             return
@@ -276,9 +331,4 @@ def gather_parts(objs, include_hardware: bool = False):
     for o in objs:
         walk(o, o, "", True)
     names = threemf.part_names(label for label, _ in shapes)
-    parts = []
-    for name, (_label, shape) in zip(names, shapes):
-        points, triangles = shape.tessellate(TESSELLATION_TOLERANCE)
-        verts, tris = threemf.merge_mesh(points, triangles)
-        parts.append((name, verts, tris))
-    return parts, hardware, noshape
+    return [(name, shape) for name, (_label, shape) in zip(names, shapes)], hardware, noshape

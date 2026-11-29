@@ -34,7 +34,8 @@ Part = tuple[str, list[Vertex], list[Triangle]]
 
 
 def safe_name(label: str) -> str:
-    return re.sub(r'[\\/:*?"<>|]+', "_", label).strip() or "Part"
+    """A label made safe as a file and part name: no path or reserved characters, and no trailing dots or spaces (Windows drops them)."""
+    return re.sub(r'[\\/:*?"<>|]+', "_", label).strip().rstrip(" .") or "Part"
 
 
 def clean_label(label: str, is_link: bool = False) -> str:
@@ -45,16 +46,21 @@ def clean_label(label: str, is_link: bool = False) -> str:
 
 
 def unique(names: Iterable[str]) -> list[str]:
-    """Repeated names get _2, _3, ... so every part in the file has its own."""
-    seen: dict[str, int] = {}
+    """Repeated names get _2, _3, ... so every part has its own. Compared ignoring case: Windows would write `Lid` and `lid` to one file."""
+    used: dict[str, int] = {}   # lower-case name -> last number handed out
+    taken: set[str] = set()
     out: list[str] = []
     for n in names:
-        if n in seen:
-            seen[n] += 1
-            out.append(f"{n}_{seen[n]}")
-        else:
-            seen[n] = 1
-            out.append(n)
+        key = n.casefold()
+        name = n
+        if key in taken:
+            count = used.get(key, 1)
+            while name.casefold() in taken:
+                count += 1
+                name = f"{n}_{count}"
+            used[key] = count
+        taken.add(name.casefold())
+        out.append(name)
     return out
 
 
