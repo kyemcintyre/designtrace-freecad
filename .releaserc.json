@@ -1,0 +1,17 @@
+{
+  "branches": ["main"],
+  "tagFormat": "v${version}",
+  "plugins": [
+    ["@semantic-release/commit-analyzer", { "preset": "conventionalcommits" }],
+    ["@semantic-release/release-notes-generator", { "preset": "conventionalcommits" }],
+    ["@semantic-release/exec", {
+      "prepareCmd": "mkdir -p dist && cat > dist/release-notes.md <<'DESIGNTRACE_NOTES_END'\n${nextRelease.notes}\nDESIGNTRACE_NOTES_END\npython3 .github/scripts/package.py ${nextRelease.version} dist dist/release-notes.md"
+    }],
+    ["@semantic-release/github", {
+      "assets": [{ "path": "dist/designtrace-freecad-*.zip", "label": "FreeCAD package (designtrace-freecad-${nextRelease.version}.zip, unzip into FreeCAD's Mod folder)" }],
+      "successComment": false,
+      "failComment": false,
+      "releasedLabels": false
+    }]
+  ]
+}

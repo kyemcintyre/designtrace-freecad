@@ -1,7 +1,24 @@
-name: CI
+# Test every push to main and every pull request; on main, release with semantic-release.
+#
+# Releases: the commit messages since the last tag (Conventional Commits) decide the next version
+# (fix: patch, feat: minor, BREAKING CHANGE: major). semantic-release tags vX.Y.Z and publishes a GitHub
+# release with designtrace-freecad-X.Y.Z.zip (unzip into FreeCAD's Mod folder). The version is set only
+# inside the zip: nothing is committed back to main. The first release is v0.1.0 (the history starts at the v0.0.0 tag).
+name: CI and release
+
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,6 +31,51 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Compile everything (the GUI modules need FreeCAD, so they are only compiled)
-        run: python -m compileall -q Init.py InitGui.py designtrace_fc
+        run: python -m compileall -q Init.py InitGui.py designtrace_fc .github/scripts
       - name: Unit tests
         run: python -m unittest discover -s tests -t . -v
+
+  package:
+    name: Package (no release)
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python .github/scripts/package.py "0.0.0-ci.${{ github.run_number }}" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: designtrace-freecad
+          path: dist/*.zip
+          retention-days: 14
+
+  release:
+    name: Release
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the tag and the GitHub release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: semantic-release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx semantic-release
