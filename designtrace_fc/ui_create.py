@@ -301,6 +301,14 @@ class PushDialog(QtWidgets.QDialog):
         return self.split_box is not None and self.split_box.isChecked()
 
 
+def _export_off_gui(source, fmt, outdir, split=None):
+    """Reading the document needs the GUI thread; the slow pure-Python part of a 3MF runs here, on the worker."""
+    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split)
+    for _target, finish in jobs:
+        finish()
+    return [target for target, _ in jobs]
+
+
 @guarded
 def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | None:
     """Save the open document (and the open documents it links to), then push it with the changed files it links to."""
@@ -356,7 +364,7 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
     if dlg.split_box is not None:
         settings.split_exports = split
     results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
-                       formats=formats, exporter=lambda src, fmt, out: worker.on_gui(docs.export, src, fmt, out, split))
+                       formats=formats, exporter=functools.partial(_export_off_gui, split=split))
     if results is not None:
         lines = []
         for r in results:

@@ -18,10 +18,6 @@ class Obj:
         self.LinkedObject = linked
 
 
-def fake_shape_of(root, sub=""):
-    return None
-
-
 class GatherTest(unittest.TestCase):
     def gather(self, objs, **kw):
         # the shape is simply the object's label, or None for one without a solid
@@ -75,12 +71,17 @@ class GatherTest(unittest.TestCase):
 
 
 class ExportTest(unittest.TestCase):
-    def run_export(self, fmt, objs, hardware=(), include=False, split=None, setting=False):
+    def run_export(self, fmt, objs, hardware=(), include=False, shapes=(("A", "sa"), ("B", "sb")), split=None, setting=False):
         doc = types.SimpleNamespace(RootObjects=objs, Objects=objs)
         written = []
+
+        def make_file(sh, f, target):
+            written.append((f, [n for n, _ in sh], target.name))
+            return lambda: written.append("finished")
+
         with mock.patch.object(docs, "loaded_document", lambda p: doc), \
-                mock.patch.object(docs, "gather_shapes", lambda o, inc=False, visible_only=False: ([("A", "sa"), ("B", "sb")], list(hardware), [])), \
-                mock.patch.object(docs, "_write_shapes", lambda shapes, f, target: written.append((f, [n for n, _ in shapes], target.name))), \
+                mock.patch.object(docs, "gather_shapes", lambda o, inc=False, visible_only=False: (list(shapes), list(hardware), [])), \
+                mock.patch.object(docs, "_make_file", make_file), \
                 mock.patch.object(config, "Settings", lambda: types.SimpleNamespace(include_hardware=include, split_exports=setting)), \
                 tempfile.TemporaryDirectory() as d:
             out = docs.export("/w/PRT-0001-x.FCStd", fmt, d, split)
@@ -89,13 +90,13 @@ class ExportTest(unittest.TestCase):
     def test_every_solid_format_is_written_from_the_named_parts(self):
         for fmt in ("3mf", "step", "stl"):
             name, written = self.run_export(fmt, [Obj("A")])
-            self.assertEqual((name, written), (f"PRT-0001-x.{fmt}", [(fmt, ["A", "B"], f"PRT-0001-x.{fmt}")]))
+            self.assertEqual((name, written), (f"PRT-0001-x.{fmt}", [(fmt, ["A", "B"], f"PRT-0001-x.{fmt}"), "finished"]))
 
     def test_split_writes_one_file_per_part(self):
         for fmt in ("3mf", "step", "stl"):
             names, written = self.run_export(fmt, [Obj("A")], split=True)
             self.assertEqual(names, [f"PRT-0001-x-A.{fmt}", f"PRT-0001-x-B.{fmt}"])
-            self.assertEqual(written, [(fmt, ["A"], names[0]), (fmt, ["B"], names[1])])
+            self.assertEqual([w for w in written if w != "finished"], [(fmt, ["A"], names[0]), (fmt, ["B"], names[1])])
 
     def test_split_follows_the_remembered_setting_when_not_given(self):
         names, _ = self.run_export("stl", [Obj("A")], setting=True)
@@ -103,17 +104,44 @@ class ExportTest(unittest.TestCase):
         name, _ = self.run_export("stl", [Obj("A")], setting=False)
         self.assertEqual(name, "PRT-0001-x.stl")
 
-    def test_no_solid_shapes_is_an_error(self):
-        doc = types.SimpleNamespace(RootObjects=[Obj("A")], Objects=[])
-        with mock.patch.object(docs, "loaded_document", lambda p: doc), \
-                mock.patch.object(docs, "gather_shapes", lambda *a, **k: ([], [], ["A"])), \
-                mock.patch.object(config, "Settings", lambda: types.SimpleNamespace(include_hardware=False)), \
-                tempfile.TemporaryDirectory() as d, self.assertRaises(exports.ExportError):
-            docs.export("/w/PRT-0001-x.FCStd", "stl", d)
+    def test_a_single_part_is_never_split(self):
+        name, _ = self.run_export("stl", [Obj("A")], shapes=(("A", "sa"),), split=True)
+        self.assertEqual(name, "PRT-0001-x.stl")
 
-    def test_nothing_visible_is_an_error(self):
-        with self.assertRaises(exports.ExportError):
-            self.run_export("step", [])
+    def test_prepare_leaves_the_finishing_for_later(self):
+        doc = types.SimpleNamespace(RootObjects=[Obj("A")], Objects=[])
+        calls = []
+        with mock.patch.object(docs, "loaded_document", lambda p: doc), \
+                mock.patch.object(docs, "gather_shapes", lambda *a, **k: ([("A", "sa")], [], [])), \
+                mock.patch.object(docs, "_make_file", lambda sh, f, t: (lambda: calls.append("finish"))), \
+                mock.patch.object(config, "Settings", lambda: types.SimpleNamespace(include_hardware=False, split_exports=False)), \
+                tempfile.TemporaryDirectory() as d:
+            jobs = docs.prepare_export("/w/PRT-0001-x.FCStd", "3mf", d)
+            self.assertEqual((len(jobs), calls), (1, []))
+            jobs[0][1]()
+        self.assertEqual(calls, ["finish"])
+
+    def error_for(self, fmt, objs, hardware=()):
+        with self.assertRaises(exports.ExportError) as cm:
+            self.run_export(fmt, objs, hardware=hardware, shapes=())
+        return str(cm.exception)
+
+    def test_nothing_to_export_says_why(self):
+        self.assertIn("no solid shapes", self.error_for("step", [Obj("A")]))
+        self.assertIn("Include hardware", self.error_for("step", [Obj("A")], hardware=["Magnet"]))
+        mesh = Obj("Scan", "Mesh::Feature")
+        mesh.Mesh = object()
+        self.assertIn("only has mesh objects", self.error_for("3mf", [mesh]))
+
+    def test_mesh_only_document_still_exports_as_stl(self):
+        mesh = Obj("Scan", "Mesh::Feature")
+        mesh.Mesh = object()
+        fake = types.ModuleType("Mesh")
+        fake.export = mock.Mock()
+        with mock.patch.dict("sys.modules", {"Mesh": fake}):
+            name, _ = self.run_export("stl", [mesh], shapes=())
+        self.assertEqual(name, "PRT-0001-x.stl")
+        self.assertEqual(fake.export.call_args[0][0], [mesh])
 
 
 if __name__ == "__main__":
