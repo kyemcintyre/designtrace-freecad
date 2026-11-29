@@ -9,7 +9,7 @@ from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
 
 import functools
 
-from . import api, binding, config, docs, errors, exports, model, pushset, sync
+from . import api, binding, config, docs, errors, exports, model, pushset, sync, ui_worker, worker
 
 TYPES = [("Part", "part"), ("Assembly", "assembly"), ("Drawing", "drawing")]
 DRAWING_TYPES = [("Concept", "concept"), ("Proof", "proof"), ("TDS", "tds")]
@@ -29,18 +29,14 @@ def make_client(settings: config.Settings, parent) -> api.Client | None:
 
 
 def run_call(parent, func, *args, **kwargs):
-    """Run a client call behind a wait cursor. Shows the server's message and returns None on failure."""
-    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+    """Run a client call on a worker thread behind a wait cursor. Shows the server's message and returns None on failure.
+    func must not touch FreeCAD or Qt (hand that back with worker.on_gui())."""
     try:
-        return func(*args, **kwargs)
+        return ui_worker.run(functools.partial(func, *args, **kwargs), "Talking to DesignTrace...")
     except Exception as exc:  # shown to the user; the unexpected ones are also logged
-        QtWidgets.QApplication.restoreOverrideCursor()
         errors.log_unexpected(exc)
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", errors.describe(exc))
         return None
-    finally:
-        while QtWidgets.QApplication.overrideCursor() is not None:
-            QtWidgets.QApplication.restoreOverrideCursor()
 
 
 def guarded(func):
@@ -321,13 +317,15 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
         return None
 
+    refs_by_path = docs.reference_map(doc)  # read here: FreeCAD documents are not touched from the worker thread
+
     def build():
         overviews = pushset.Overviews(client)
         component = overviews.by_id(b.design_id).components.get(b.component_id)
         if component is None:
             raise sync.SyncError(f"{b.component_ref} is no longer in {b.design_ref} on the server")
         manifest = sync.Manifest.load(settings.work_folder, client.base_url)
-        return manifest, pushset.plan_set(path, component, manifest, overviews, docs.references_of_path)
+        return manifest, pushset.plan_set(path, component, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p)))
 
     built = run_call(parent, build)
     if built is None:
@@ -346,7 +344,7 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
     if dlg.format_boxes:
         settings.export_formats = formats
     results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
-                       formats=formats, exporter=docs.export)
+                       formats=formats, exporter=lambda *a: worker.on_gui(docs.export, *a))
     if results is not None:
         lines = []
         for r in results:

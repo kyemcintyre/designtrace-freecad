@@ -129,6 +129,28 @@ def references_of_path(path: str | Path):
     return None if doc is None else references(doc)
 
 
+def path_key(path: str | Path) -> str:
+    return str(Path(path).resolve())
+
+
+def reference_map(doc) -> dict[str, list]:
+    """References of this document and of every open document it links to, directly or not, by path_key(file). Files that are not open are
+    absent (their links cannot be read). Read on the GUI thread so a worker thread never has to touch FreeCAD."""
+    found: dict[str, list] = {}
+    todo = [doc]
+    while todo:
+        current = todo.pop()
+        if not current.FileName or path_key(current.FileName) in found:
+            continue
+        refs = references(current)
+        found[path_key(current.FileName)] = refs
+        for ref in refs:
+            other = loaded_document(ref.path)
+            if other is not None:
+                todo.append(other)
+    return found
+
+
 def save_linked_changes(doc) -> list[str]:
     """Save every open document this one links to (directly or not) that has unsaved changes; returns their file names."""
     saved, seen, todo = [], {doc.Name}, [doc]

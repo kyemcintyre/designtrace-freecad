@@ -10,7 +10,7 @@ from PySide import QtCore, QtGui, QtWidgets  # FreeCAD's PySide shim
 
 import functools
 
-from . import api, config, errors, model, status, sync
+from . import api, config, errors, model, status, sync, ui_worker, worker
 
 ITEM_DATA = QtCore.Qt.ItemDataRole.UserRole
 ITEM_KIND = QtCore.Qt.ItemDataRole.UserRole + 1  # "component" or "revision"
@@ -134,15 +134,12 @@ class BrowserPanel(QtWidgets.QWidget):
         self.status.setText(text)
 
     def _call(self, func, *args, **kwargs):
-        """Run a client call behind a wait cursor; return None (and say why) when it fails."""
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        """Run a client call on a worker thread behind a wait cursor; return None (and say why) when it fails."""
         try:
-            return func(*args, **kwargs)
+            return ui_worker.run(functools.partial(func, *args, **kwargs))
         except api.ApiError as exc:
             self.say(str(exc), error=True)
             return None
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
 
     def _design_item(self, d: model.DesignSummary) -> QtWidgets.QTreeWidgetItem:
         item = QtWidgets.QTreeWidgetItem([d.title, d.customer, ", ".join(d.badges)])
@@ -443,13 +440,15 @@ class BrowserPanel(QtWidgets.QWidget):
             progress.setMaximum(max(1, total))
             progress.setValue(done)
             progress.setLabelText(f"Pulling {name}" if name else "Done")
-            QtWidgets.QApplication.processEvents()
 
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        def pull():
+            # runs on the worker thread: the dialog is only touched through the GUI thread
+            return sync.execute_pull(plan, client, manifest, replace_conflicts=replace,
+                                     progress=lambda done, total, name: worker.post_gui(tick, done, total, name))
+
         try:
-            result = sync.execute_pull(plan, client, manifest, replace_conflicts=replace, progress=tick)
+            result = ui_worker.run(pull)
         finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
             progress.close()
         lines = [f"{len(result.downloaded)} downloaded, {len(result.current)} already up to date"]
         if result.replaced:
