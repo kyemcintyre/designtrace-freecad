@@ -2,9 +2,24 @@
 """DesignTrace workbench: registers the workbench and its commands in the FreeCAD GUI."""
 
 import os
+import sys
 
 import FreeCAD
 import FreeCADGui
+
+
+def _mod_dir() -> str:
+    """The folder this file is in. FreeCAD runs InitGui.py with exec(), where __file__ may be missing or point at FreeCAD's own files."""
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if os.path.isfile(os.path.join(here, "designtrace_fc", "__init__.py")):
+            return here
+    except NameError:
+        pass
+    for folder in sys.path:  # FreeCAD puts every Mod/<addon> folder on sys.path
+        if folder and os.path.isfile(os.path.join(folder, "designtrace_fc", "__init__.py")):
+            return folder
+    return os.path.join(FreeCAD.getUserAppDataDir(), "Mod", "DesignTrace")
 
 
 class DesignTraceWorkbench(FreeCADGui.Workbench):
@@ -12,8 +27,7 @@ class DesignTraceWorkbench(FreeCADGui.Workbench):
     ToolTip = "Sync designs, parts and assemblies with DesignTrace"
 
     def __init__(self):
-        mod_dir = os.path.dirname(__file__)
-        self.__class__.Icon = os.path.join(mod_dir, "Resources", "designtrace.svg")
+        self.__class__.Icon = os.path.join(_mod_dir(), "Resources", "designtrace.svg")
 
     def Initialize(self):
         from designtrace_fc import commands
