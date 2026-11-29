@@ -4,12 +4,12 @@
   <description>Sync FreeCAD designs, parts and assemblies with DesignTrace (Dolibarr): revisions, files and links.</description>
   <version>0.0.1</version>
   <date>2026-11-29</date>
-  <!-- TODO: replace the placeholder with Kye's real contact address before publishing -->
-  <maintainer email="CHANGE-ME@example.invalid">Kye McIntyre</maintainer>
+  <maintainer email="info@kyemcintyre.net">Kye McIntyre</maintainer>
   <license file="LICENSE">GPL-3.0-or-later</license>
   <url type="repository" branch="main">https://github.com/kyemcintyre/designtrace-freecad</url>
   <url type="bugtracker">https://github.com/kyemcintyre/designtrace-freecad/issues</url>
   <icon>Resources/designtrace.svg</icon>
+  <depend type="python" optional="true">keyring</depend>
   <content>
     <workbench>
       <classname>DesignTraceWorkbench</classname>
