@@ -131,7 +131,7 @@ class Settings:
 
     @property
     def include_hardware(self) -> bool:
-        """Whether a pushed 3MF includes parts linked from a file in another folder (magnets, screws...); off by default."""
+        """Whether pushed STEP, STL and 3MF files include parts linked from a file in another folder (magnets, screws...); off by default."""
         return self.store.get_bool("ThreeMFIncludeHardware", False)
 
     @include_hardware.setter
