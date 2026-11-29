@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
-"""Settings: server address in FreeCAD's parameters, API key in the OS keyring.
+"""Settings: kept in their own file, API key in the OS keyring.
+
+The settings live in `DesignTrace/settings.json` in FreeCAD's user data folder, not in FreeCAD's
+`user.cfg`: FreeCAD rewrites that whole file from memory when it exits, so a second or stale
+instance (an Addon Manager restart, say) could wipe them. Updating the add-on never touches this file.
 
 The API key is read from, in order: the DESIGNTRACE_API_KEY environment variable, the OS keyring
 (the `keyring` Python package), and, only when the user switched it on, FreeCAD's parameter file in
@@ -8,7 +12,9 @@ plain text. Without a keyring and without that switch the key cannot be saved.
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
 from typing import Protocol
 
 from .api import normalise_url
@@ -70,9 +76,89 @@ class FreeCADStore:
         self._group.SetBool(name, value)
 
 
+class FileStore:
+    """Settings in a JSON file, saved at once on every change (atomic replace)."""
+
+    def __init__(self, path: str, migrate_from: ParamStore | None = None) -> None:
+        self.path = path
+        self.values: dict[str, object] = {}
+        if os.path.exists(path):
+            self._load()
+        elif migrate_from is not None:
+            self._migrate(migrate_from)
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                self.values = data
+        except (OSError, ValueError):
+            self.values = {}
+
+    def _migrate(self, old) -> None:
+        try:
+            contents = old._group.GetContents() or []
+        except Exception:
+            contents = []
+        for entry in contents:
+            try:
+                kind, name, value = entry[0], entry[1], entry[2]
+            except (IndexError, TypeError):
+                continue
+            self.values[name] = bool(value) if kind == "Boolean" else str(value)
+        if self.values:
+            self._save()
+
+    def _save(self) -> None:
+        folder = os.path.dirname(self.path)
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".settings-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(self.values, fh, indent=2, sort_keys=True)
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, self.path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def get_string(self, name: str, default: str = "") -> str:
+        return str(self.values.get(name, default))
+
+    def set_string(self, name: str, value: str) -> None:
+        self.values[name] = value
+        self._save()
+
+    def remove(self, name: str) -> None:
+        if name in self.values:
+            del self.values[name]
+            self._save()
+
+    def get_bool(self, name: str, default: bool = False) -> bool:
+        return bool(self.values.get(name, default))
+
+    def set_bool(self, name: str, value: bool) -> None:
+        self.values[name] = bool(value)
+        self._save()
+
+
+def settings_path() -> str:
+    import FreeCAD  # only available inside FreeCAD
+
+    return os.path.join(FreeCAD.getUserAppDataDir(), "DesignTrace", "settings.json")
+
+
 def default_store() -> ParamStore:
     try:
-        return FreeCADStore()
+        old = FreeCADStore()
+        return FileStore(settings_path(), migrate_from=old)
     except ImportError:
         return MemoryStore()
 
