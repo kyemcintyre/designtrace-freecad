@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""FreeCAD commands of the workbench. More commands (pull, push, create) are added in later steps."""
+"""FreeCAD commands of the workbench."""
 
 import os
 
+import FreeCAD
 import FreeCADGui
 from PySide import QtCore, QtWidgets
 
-COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_Settings"]
+from . import config
+
+COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_NewDesign", "DesignTrace_AddDocument", "DesignTrace_Push", "DesignTrace_Settings"]
 
 _ICON = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Resources", "designtrace.svg")
 _DOCK_NAME = "DesignTraceBrowser"
@@ -54,8 +57,81 @@ class SettingsCommand:
         SettingsDialog(parent=FreeCADGui.getMainWindow()).exec()
 
 
+def _settings() -> config.Settings:
+    return config.Settings()
+
+
+def _message(text: str) -> None:
+    FreeCAD.Console.PrintMessage(f"DesignTrace: {text}\n")
+
+
+class NewDesignCommand:
+    def GetResources(self):
+        return {"Pixmap": _ICON, "MenuText": "New design...", "ToolTip": "Create a design on the DesignTrace server"}
+
+    def IsActive(self):
+        return True
+
+    def Activated(self):
+        from . import ui_create
+
+        design = ui_create.create_design(_settings(), FreeCADGui.getMainWindow())
+        if design:
+            _message(f"created {design.get('ref')} {design.get('label', '')}")
+            dock = FreeCADGui.getMainWindow().findChild(QtWidgets.QDockWidget, _DOCK_NAME)
+            if dock is not None:
+                dock.widget().refresh()
+
+
+class AddDocumentCommand:
+    def GetResources(self):
+        return {
+            "Pixmap": _ICON,
+            "MenuText": "Add document to DesignTrace...",
+            "ToolTip": "Make the open document a part, assembly or drawing of a design and push it",
+        }
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        from . import ui_create
+
+        main = FreeCADGui.getMainWindow()
+        b = ui_create.add_document(_settings(), main)
+        if b is None:
+            return
+        _message(f"{b.component_ref} created in {b.design_ref}; document saved in the work folder")
+        ui_create.push_document(_settings(), main)
+
+
+class PushCommand:
+    def GetResources(self):
+        return {
+            "Pixmap": _ICON,
+            "MenuText": "Push to DesignTrace...",
+            "ToolTip": "Save the open document and send it to DesignTrace as the source file of its component",
+        }
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        from . import ui_create
+
+        result = ui_create.push_document(_settings(), FreeCADGui.getMainWindow())
+        if result is not None:
+            _message(f"pushed to {result.revision_ref}")
+
+
 def register():
-    commands = {"DesignTrace_Browse": BrowseCommand, "DesignTrace_Settings": SettingsCommand}
+    commands = {
+        "DesignTrace_Browse": BrowseCommand,
+        "DesignTrace_NewDesign": NewDesignCommand,
+        "DesignTrace_AddDocument": AddDocumentCommand,
+        "DesignTrace_Push": PushCommand,
+        "DesignTrace_Settings": SettingsCommand,
+    }
     known = FreeCADGui.listCommands()
     for name, cls in commands.items():
         if name not in known:

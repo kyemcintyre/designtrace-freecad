@@ -46,6 +46,23 @@ If a file here differs from the server's it is shown as a conflict: you can repl
 as `<name>.local-<time>`) or skip it. Documents that are open in FreeCAD are never overwritten: close them
 first.
 
+## Creating and pushing
+
+All three need the write endpoints of DesignTrace (branch `feat/cad-plugin-write-api`) and a staff API key with
+the design, component and revision write rights.
+
+- **New design...** asks for a name, description and ownership and creates it on the server (customer and project are set in DesignTrace afterwards).
+- **Add document to DesignTrace...** turns the open document into a component: pick the design, the type (guessed
+  from the document: a TechDraw page is a drawing, an Assembly object an assembly, anything else a part) and a name. The plugin
+  creates the component, saves the document in your work folder as `<DSN>/<PRT-0001>-<name>.FCStd`, records which component it is in
+  the document's own metadata (`DesignTrace.*` in File > Project information), and pushes it.
+- **Push to DesignTrace...** saves the document if it changed and uploads it as the source file of the component's
+  Draft revision (a new Draft revision is created, with your change notes, when there is none). Pushing overwrites the Draft's
+  file; there is no conflict check. A revision that is In review is refused until it is back in Draft.
+  Nothing is sent when the server already has exactly this file.
+
+One FreeCAD file is one component. Uploads are base64 in JSON, so the server's PHP upload limits apply.
+
 ## Settings and the API key
 
 **DesignTrace → Settings...** takes the server address and your own Dolibarr API key, and

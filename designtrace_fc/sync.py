@@ -262,3 +262,90 @@ def _record(manifest: Manifest, item: PullItem, sha: str) -> None:
     manifest.entries[manifest.rel(item.path)] = ManifestEntry(
         manifest.rel(item.path), item.component.design_ref, item.component.id, item.component.ref,
         item.revision.id, item.revision.rev, item.file.id, sha, item.file.size)
+
+
+# -- push ----------------------------------------------------------------------------------------
+
+
+@dataclass
+class PushPlan:
+    component: model.ComponentInfo
+    path: Path
+    sha256: str
+    size: int
+    target: model.RevisionInfo | None = None  # the Draft that takes the file, None when a new revision is needed
+    new_revision: bool = False
+    unchanged: str = ""   # why there is nothing to push ("" when there is)
+    blocked: str = ""     # why it cannot be pushed ("" when it can)
+
+    @property
+    def will_push(self) -> bool:
+        return not self.blocked and not self.unchanged
+
+
+def plan_push(component: model.ComponentInfo, path: str | Path) -> PushPlan:
+    """What pushing this file as the component's source would do. Files overwrite: there is no conflict check."""
+    path = Path(path)
+    if not path.is_file():
+        raise SyncError(f"{path} does not exist; save the document first")
+    plan = PushPlan(component, path, file_sha256(path), path.stat().st_size)
+
+    def same(rev: model.RevisionInfo | None) -> bool:
+        return rev is not None and any(f.role == 1 and f.filename == path.name and f.sha256.lower() == plan.sha256 for f in rev.files)
+
+    open_rev = component.open_revision
+    if open_rev is not None:
+        if open_rev.status != 0:
+            plan.blocked = f"{open_rev.ref} is {open_rev.status_label}: send it back to Draft in Dolibarr before changing it"
+        elif same(open_rev):
+            plan.unchanged = f"{open_rev.ref} already has this file"
+        plan.target = open_rev
+        return plan
+    base = component.current or component.latest
+    if same(base):
+        plan.unchanged = f"identical to {base.ref}" if base else ""
+        return plan
+    plan.new_revision = True
+    return plan
+
+
+@dataclass
+class PushResult:
+    revision_id: int
+    revision_ref: str
+    created_revision: bool
+    file_id: int
+    filename: str
+    sha256: str
+
+
+def execute_push(plan: PushPlan, client: api.Client, manifest: Manifest | None = None, description: str = "",
+                 eco_id: int | None = None) -> PushResult:
+    """Create the Draft revision if needed, upload the file, check the server's SHA-256 against ours and record it."""
+    if not plan.will_push:
+        raise SyncError(plan.blocked or plan.unchanged or "Nothing to push")
+    created = False
+    if plan.target is not None:
+        rev_id, rev_ref = plan.target.id, plan.target.ref
+    else:
+        made = client.create_revision(plan.component.id, eco_id, description)
+        rev_id, rev_ref, created = int(made["id"]), str(made["ref"]), True
+    reply = client.upload_revision_file(rev_id, plan.path, "source")
+    sha = str(reply.get("sha256", "")).lower()
+    if sha != plan.sha256:
+        raise SyncError(f"The server stored a different file than was sent for {plan.path.name} (SHA-256 mismatch); "
+                        f"revision {rev_ref} is left as a Draft")
+    name = str(reply.get("filename", plan.path.name))
+    if name != plan.path.name:
+        raise SyncError(f"The server renamed {plan.path.name} to {name}; name files after their component number "
+                        f"({plan.component.ref}-...). The upload is on revision {rev_ref}.")
+    if manifest is not None:
+        try:
+            rel = manifest.rel(plan.path)
+        except ValueError:
+            rel = ""  # outside the work folder: not tracked
+        if rel:
+            manifest.entries[rel] = ManifestEntry(rel, plan.component.design_ref, plan.component.id, plan.component.ref,
+                                                  rev_id, rev_ref.rsplit("-", 1)[-1], int(reply["file_id"]), sha, plan.size)
+            manifest.save()
+    return PushResult(rev_id, rev_ref, created, int(reply["file_id"]), name, sha)

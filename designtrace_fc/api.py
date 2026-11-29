@@ -7,6 +7,7 @@ verified; plain http is only accepted for localhost, because the API key travels
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -188,6 +189,39 @@ class Client:
     def staff_design_overview(self, design_id: int) -> Any:
         """GET staff/designs/{id}/overview: every component with every revision and file."""
         return self.get(f"designtrace/staff/designs/{int(design_id)}/overview")
+
+    # -- writing (staff endpoints; needs the DesignTrace write endpoints) ---------------------
+
+    def create_design(self, label: str, description: str = "", ownership: str = "workshop") -> dict[str, Any]:
+        return self.post("designtrace/staff/designs", {"label": label, "description": description, "ownership": ownership})
+
+    def create_component(self, design_id: int, type: str, label: str = "", drawing_type: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"type": type, "label": label}
+        if drawing_type:
+            body["drawing_type"] = drawing_type
+        return self.post(f"designtrace/staff/designs/{int(design_id)}/components", body)
+
+    def create_revision(self, component_id: int, eco_id: int | None = None, description: str = "") -> dict[str, Any]:
+        body: dict[str, Any] = {"description": description}
+        if eco_id:
+            body["eco_id"] = int(eco_id)
+        return self.post(f"designtrace/staff/components/{int(component_id)}/revisions", body)
+
+    def upload_revision_file(self, revision_id: int, path: str | Path, role: str = "") -> dict[str, Any]:
+        """POST staff/revisions/{id}/files: the file goes up base64 in JSON (the whole file is held in memory)."""
+        path = Path(path)
+        content = base64.b64encode(path.read_bytes()).decode("ascii")
+        return self.post(f"designtrace/staff/revisions/{int(revision_id)}/files",
+                         {"filename": path.name, "filecontent": content, "role": role})
+
+    def delete_revision_file(self, file_id: int) -> Any:
+        return self.delete(f"designtrace/staff/files/{int(file_id)}")
+
+    def submit_revision(self, revision_id: int) -> dict[str, Any]:
+        return self.post(f"designtrace/staff/revisions/{int(revision_id)}/submit")
+
+    def sync_children(self, revision_id: int, children: list[dict[str, Any]]) -> dict[str, Any]:
+        return self.put(f"designtrace/staff/revisions/{int(revision_id)}/children", {"children": children})
 
     # -- connection test ---------------------------------------------------------------------
 

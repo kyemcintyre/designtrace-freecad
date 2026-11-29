@@ -1,0 +1,253 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Dialogs for creating a design, adding the open document as a component, and pushing it."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
+
+from . import api, binding, config, docs, model, sync
+
+TYPES = [("Part", "part"), ("Assembly", "assembly"), ("Drawing", "drawing")]
+DRAWING_TYPES = [("Concept", "concept"), ("Proof", "proof"), ("TDS", "tds")]
+OWNERSHIP = [("Workshop", "workshop"), ("Customer", "customer"), ("Shared", "shared")]
+
+
+def make_client(settings: config.Settings, parent) -> api.Client | None:
+    key = settings.get_api_key()
+    if not settings.url or not key:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", "Not connected. Open Settings to add the server address and your API key.")
+        return None
+    try:
+        return api.Client(settings.url, key)
+    except ValueError as exc:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
+        return None
+
+
+def run_call(parent, func, *args, **kwargs):
+    """Run a client call behind a wait cursor. Shows the server's message and returns None on failure."""
+    QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+    try:
+        return func(*args, **kwargs)
+    except (api.ApiError, sync.SyncError, ValueError) as exc:
+        QtWidgets.QApplication.restoreOverrideCursor()
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
+        return None
+    finally:
+        while QtWidgets.QApplication.overrideCursor() is not None:
+            QtWidgets.QApplication.restoreOverrideCursor()
+
+
+def _combo(items) -> QtWidgets.QComboBox:
+    box = QtWidgets.QComboBox()
+    for label, value in items:
+        box.addItem(label, value)
+    return box
+
+
+class CreateDesignDialog(QtWidgets.QDialog):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("New design")
+        self.label = QtWidgets.QLineEdit()
+        self.description = QtWidgets.QPlainTextEdit()
+        self.description.setFixedHeight(70)
+        self.ownership = _combo(OWNERSHIP)
+        form = QtWidgets.QFormLayout()
+        form.addRow("Name", self.label)
+        form.addRow("Description", self.description)
+        form.addRow("Ownership", self.ownership)
+        note = QtWidgets.QLabel("The customer and project can be set in DesignTrace afterwards.")
+        note.setWordWrap(True)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(note)
+        layout.addWidget(buttons)
+        self.setMinimumWidth(380)
+
+    def accept(self) -> None:
+        if not self.label.text().strip():
+            QtWidgets.QMessageBox.warning(self, "DesignTrace", "Give the design a name.")
+            return
+        super().accept()
+
+    def values(self) -> tuple[str, str, str]:
+        return self.label.text().strip(), self.description.toPlainText().strip(), self.ownership.currentData()
+
+
+def create_design(settings: config.Settings, parent) -> dict | None:
+    dlg = CreateDesignDialog(parent)
+    if not dlg.exec():
+        return None
+    client = make_client(settings, parent)
+    if client is None:
+        return None
+    label, description, ownership = dlg.values()
+    return run_call(parent, client.create_design, label, description, ownership)
+
+
+class AddComponentDialog(QtWidgets.QDialog):
+    """Pick the design, the type and the name for the open document."""
+
+    def __init__(self, designs: list[model.DesignSummary], suggested_type: str, suggested_label: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Add document to DesignTrace")
+        self.design = QtWidgets.QComboBox()
+        for d in designs:
+            self.design.addItem(d.title, d.id)
+        self.type = _combo(TYPES)
+        self.type.setCurrentIndex(max(0, self.type.findData(suggested_type)))
+        self.drawing_type = _combo(DRAWING_TYPES)
+        self.label = QtWidgets.QLineEdit(suggested_label)
+        form = QtWidgets.QFormLayout()
+        form.addRow("Design", self.design)
+        form.addRow("Type", self.type)
+        self.drawing_row_label = QtWidgets.QLabel("Drawing type")
+        form.addRow(self.drawing_row_label, self.drawing_type)
+        form.addRow("Name", self.label)
+        self.type.currentIndexChanged.connect(self._type_changed)
+        self._type_changed()
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addLayout(form)
+        layout.addWidget(buttons)
+        self.setMinimumWidth(380)
+
+    def _type_changed(self) -> None:
+        show = self.type.currentData() == "drawing"
+        self.drawing_type.setVisible(show)
+        self.drawing_row_label.setVisible(show)
+
+    def accept(self) -> None:
+        if self.design.currentData() is None:
+            QtWidgets.QMessageBox.warning(self, "DesignTrace", "There is no design to add it to. Create one first.")
+            return
+        if not self.label.text().strip():
+            QtWidgets.QMessageBox.warning(self, "DesignTrace", "Give the component a name.")
+            return
+        super().accept()
+
+    def values(self) -> dict:
+        kind = self.type.currentData()
+        return {"design_id": self.design.currentData(), "type": kind, "label": self.label.text().strip(),
+                "drawing_type": self.drawing_type.currentData() if kind == "drawing" else None}
+
+
+def add_document(settings: config.Settings, parent, design_id: int | None = None) -> binding.Binding | None:
+    """Make the open document a new component: create it on the server, save it under its number, bind it, push it."""
+    doc = docs.active_document()
+    if doc is None:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "Open or create a document first.")
+        return None
+    if docs.read_binding(doc) is not None:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "This document is already a DesignTrace component. Use Push to send changes.")
+        return None
+    client = make_client(settings, parent)
+    if client is None:
+        return None
+    raw = run_call(parent, client.staff_designs, "", 0, 200, status="active")
+    if raw is None:
+        return None
+    page = model.DesignPage.parse(raw)
+    dlg = AddComponentDialog(page.items, binding.guess_component_type(docs.type_ids(doc)), doc.Label, parent)
+    if design_id is not None and dlg.design.findData(design_id) >= 0:
+        dlg.design.setCurrentIndex(dlg.design.findData(design_id))
+    if not dlg.exec():
+        return None
+    v = dlg.values()
+    created = run_call(parent, client.create_component, v["design_id"], v["type"], v["label"], v["drawing_type"])
+    if created is None:
+        return None
+    design_ref = next((d.ref for d in page.items if d.id == v["design_id"]), "")
+    b = binding.Binding(client.base_url, v["design_id"], design_ref, int(created["id"]), created["ref"], v["type"])
+    target = Path(settings.work_folder) / design_ref / binding.file_name_for(b.component_ref, v["label"])
+    try:
+        docs.save_as(doc, target)
+        docs.write_binding(doc, b)
+        docs.save(doc, force=True)
+    except (OSError, ValueError, RuntimeError) as exc:
+        QtWidgets.QMessageBox.warning(
+            parent, "DesignTrace",
+            f"{b.component_ref} was created on the server, but the document could not be saved to {target}:\n{exc}\n"
+            "Save it there yourself and use Push.")
+        return None
+    return b
+
+
+class PushDialog(QtWidgets.QDialog):
+    def __init__(self, plan: sync.PushPlan, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Push {plan.component.ref}")
+        if plan.target is not None:
+            what = f"Replace the file in Draft revision {plan.target.rev}."
+        else:
+            what = "Create a new Draft revision and add the file to it."
+        self.notes = QtWidgets.QPlainTextEdit()
+        self.notes.setFixedHeight(80)
+        self.notes.setPlaceholderText("What changed (optional)")
+        self.notes.setEnabled(plan.target is None)
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.addWidget(QtWidgets.QLabel(f"{plan.component.ref}  {plan.component.label}\n{plan.path.name} ({model.human_size(plan.size)})\n{what}"))
+        if plan.target is None:
+            layout.addWidget(QtWidgets.QLabel("Change notes"))
+            layout.addWidget(self.notes)
+        buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Push")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.setMinimumWidth(380)
+
+
+def push_document(settings: config.Settings, parent) -> sync.PushResult | None:
+    """Save the open document and push it as its component's source file."""
+    doc = docs.active_document()
+    if doc is None:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "Open a document first.")
+        return None
+    b = docs.read_binding(doc)
+    if b is None:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "This document is not a DesignTrace component yet. Use Add document to DesignTrace.")
+        return None
+    client = make_client(settings, parent)
+    if client is None:
+        return None
+    if b.server.rstrip("/") != client.base_url.rstrip("/"):
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", f"This document belongs to {b.server}, but you are connected to {client.base_url}.")
+        return None
+    try:
+        path = docs.save(doc)
+    except (ValueError, RuntimeError, OSError) as exc:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
+        return None
+    overview = run_call(parent, client.staff_design_overview, b.design_id)
+    if overview is None:
+        return None
+    component = model.DesignOverview.parse(overview).components.get(b.component_id)
+    if component is None:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", f"{b.component_ref} is no longer in {b.design_ref} on the server.")
+        return None
+    plan = run_call(parent, sync.plan_push, component, path)
+    if plan is None:
+        return None
+    if plan.blocked:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", plan.blocked)
+        return None
+    if plan.unchanged:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", plan.unchanged)
+        return None
+    dlg = PushDialog(plan, parent)
+    if not dlg.exec():
+        return None
+    manifest = sync.Manifest.load(settings.work_folder, client.base_url)
+    result = run_call(parent, sync.execute_push, plan, client, manifest, dlg.notes.toPlainText().strip())
+    if result is not None:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Pushed {plan.path.name} to {result.revision_ref}.")
+    return result
