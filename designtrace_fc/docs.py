@@ -194,8 +194,91 @@ def export(source: str | Path, fmt: str, outdir: str | Path) -> Path:
             import Import
 
             Import.export(objs, str(out))
+        elif fmt == "3mf":
+            from . import config, threemf
+
+            parts, _hardware, _noshape = gather_parts(objs, config.Settings().include_hardware)
+            if not parts:
+                raise ExportError("no solid shapes to export")
+            threemf.write_3mf(out, parts)
         else:
             import Mesh
 
             Mesh.export(objs, str(out))
     return out
+
+
+# -- named parts for 3MF ---------------------------------------------------------------------------
+
+CONTAINERS = ("Assembly::AssemblyObject", "App::Part", "App::DocumentObjectGroup")
+SKIPPED_CHILDREN = ("App::Origin", "Assembly::JointGroup")
+TESSELLATION_TOLERANCE = 0.05   # mm
+
+
+def _shape_of(root, sub=""):
+    import Part
+
+    shp = None
+    try:
+        shp = Part.getShape(root, sub)
+    except Exception:
+        shp = None
+    if (shp is None or shp.isNull()) and not sub:
+        shp = getattr(root, "Shape", None)
+    if shp is None or shp.isNull() or not shp.Faces:
+        return None
+    return shp.copy()
+
+
+def is_foreign_link(obj) -> bool:
+    """A link to an object in a file in a different folder (a shared library: hardware), not a part of this project."""
+    try:
+        if obj.TypeId == "App::Link":
+            linked = obj.LinkedObject
+            if linked is None or linked.Document == obj.Document:
+                return False
+            import os
+
+            here = os.path.normcase(os.path.dirname(os.path.abspath(obj.Document.FileName)))
+            there = os.path.normcase(os.path.dirname(os.path.abspath(linked.Document.FileName)))
+            return here != there
+    except Exception:
+        pass
+    return False
+
+
+def gather_parts(objs, include_hardware: bool = False):
+    """Open assemblies, parts and groups; every solid inside becomes one named part at its assembled position.
+
+    Returns (parts [(name, vertices, triangles)], hardware labels skipped, labels with no solid shape).
+    """
+    from . import threemf
+
+    shapes, hardware, noshape = [], [], []
+
+    def walk(root, obj, sub, top):
+        if obj.TypeId in CONTAINERS:
+            for child in getattr(obj, "Group", []):
+                if child.TypeId in SKIPPED_CHILDREN or child.TypeId.startswith("Sketcher"):
+                    continue
+                walk(root, child, sub + child.Name + ".", False)
+            return
+        if is_foreign_link(obj) and not include_hardware:
+            hardware.append(obj.Label)
+            return
+        shape = _shape_of(root, sub)
+        if shape is None:
+            if top:
+                noshape.append(obj.Label)
+            return
+        shapes.append((threemf.clean_label(obj.Label, obj.TypeId == "App::Link"), shape))
+
+    for o in objs:
+        walk(o, o, "", True)
+    names = threemf.part_names(label for label, _ in shapes)
+    parts = []
+    for name, (_label, shape) in zip(names, shapes):
+        points, triangles = shape.tessellate(TESSELLATION_TOLERANCE)
+        verts, tris = threemf.merge_mesh(points, triangles)
+        parts.append((name, verts, tris))
+    return parts, hardware, noshape

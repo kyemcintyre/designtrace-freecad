@@ -121,6 +121,15 @@ class Settings:
     # -- presentation exports ----------------------------------------------------------------
 
     @property
+    def include_hardware(self) -> bool:
+        """Whether a pushed 3MF includes parts linked from a file in another folder (magnets, screws...); off by default."""
+        return self.store.get_bool("ThreeMFIncludeHardware", False)
+
+    @include_hardware.setter
+    def include_hardware(self, value: bool) -> None:
+        self.store.set_bool("ThreeMFIncludeHardware", bool(value))
+
+    @property
     def export_formats(self) -> list[str]:
         """Formats uploaded next to the source file on push (step, stl, 3mf, pdf); none by default."""
         from .exports import parse_formats
