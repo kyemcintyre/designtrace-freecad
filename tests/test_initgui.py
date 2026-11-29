@@ -52,5 +52,16 @@ class InitGuiTest(unittest.TestCase):
         self.assertTrue(Path(self.added[0].Icon).is_file())
 
 
+class ManifestTest(unittest.TestCase):
+    def test_workbench_is_at_the_repository_root(self):
+        """Without <subdirectory>./</subdirectory> FreeCAD looks for Mod/<repo>/DesignTrace/ (a folder named after the item) and never loads the workbench."""
+        import xml.etree.ElementTree as ET
+
+        ns = {"p": "https://wiki.freecad.org/Package_Metadata"}
+        wb = ET.parse(ROOT / "package.xml").getroot().find("p:content/p:workbench", ns)
+        self.assertEqual(wb.findtext("p:subdirectory", namespaces=ns), "./")
+        self.assertTrue((ROOT / "InitGui.py").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

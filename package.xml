@@ -15,6 +15,7 @@
     <workbench>
       <classname>DesignTraceWorkbench</classname>
       <name>DesignTrace</name>
+      <subdirectory>./</subdirectory>
       <description>Connect FreeCAD to a DesignTrace server.</description>
       <freecadmin>1.1.0</freecadmin>
       <tag>PLM</tag>
