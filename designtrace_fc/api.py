@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Small client for DesignTrace's REST API (Dolibarr: /api/index.php/designtrace/...).
 
 Uses only the standard library so it runs inside FreeCAD's bundled Python. TLS is always

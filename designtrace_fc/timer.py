@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """A stopwatch for CAD time on a component. Its start is kept in the settings so a FreeCAD restart does not lose it. Pure Python."""
 
 from __future__ import annotations

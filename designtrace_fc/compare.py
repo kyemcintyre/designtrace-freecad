@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """Reading the server's compare answer (GET staff/components/{id}/compare). Pure Python."""
 
 from __future__ import annotations

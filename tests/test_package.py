@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
 """The things the Addon Manager and FreeCAD need to find, checked without FreeCAD."""
 
 import ast

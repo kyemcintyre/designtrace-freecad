@@ -6,6 +6,7 @@
   <date>2026-11-29</date>
   <maintainer email="info@kyemcintyre.net">Kye McIntyre</maintainer>
   <license file="LICENSE">GPL-3.0-or-later</license>
+  <license file="COMMERCIAL-LICENSE.md">LicenseRef-DesignTrace-Commercial</license>
   <url type="repository" branch="main">https://github.com/kyemcintyre/designtrace-freecad</url>
   <url type="bugtracker">https://github.com/kyemcintyre/designtrace-freecad/issues</url>
   <icon>Resources/designtrace.svg</icon>
