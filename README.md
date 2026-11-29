@@ -97,8 +97,8 @@ Your choice is remembered. The export is made from the document as it is open in
 TechDraw page for a PDF). A **3MF** is written by the plugin itself with one named object per part: assemblies, App::Part and
 groups are opened up, each part keeps its label (a trailing `_Link` dropped) and its assembled position, and parts linked from a
 file in another folder (magnets, screws: hardware) are left out of STEP, STL and 3MF alike (these are made from the parts found, so a STEP keeps part names but not colours) unless you tick *Include hardware* in Settings, and hidden objects inside an assembly are not exported; a file that is not open is not exported. An export that fails is reported, and the push itself still stands.
-Visibility to customers is set in DesignTrace as for any file. **These exports have not been tried in a real FreeCAD yet**
-(the rest is covered by tests that do not need it).
+Visibility to customers is set in DesignTrace as for any file. STEP, STL and 3MF exports have been tried in a real FreeCAD on small test documents; PDF export has not.
+
 
 ## CAD time
 

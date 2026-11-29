@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 from . import binding
 
@@ -173,6 +174,17 @@ def save_linked_changes(doc) -> list[str]:
 
 def export(source: str | Path, fmt: str, outdir: str | Path) -> Path:
     """Write the open document's STEP, STL, 3MF or PDF (its first TechDraw page) into `outdir`; raises ExportError."""
+    jobs = prepare_export(source, fmt, outdir)
+    for _target, finish in jobs:
+        finish()
+    return jobs[0][0]
+
+
+def prepare_export(source: str | Path, fmt: str, outdir: str | Path) -> "list[tuple[Path, Callable[[], None]]]":
+    """The part of an export that needs FreeCAD (run on the GUI thread): reads the document and returns, for each file to make,
+    its path and a `finish()` that completes it. For a 3MF the slow pure-Python part (merging vertices, writing the file) is in
+    `finish()`, so a push can run it off the GUI thread; the other formats are written here and `finish()` does nothing."""
+    from . import config
     from .exports import ExportError, export_path
 
     doc = loaded_document(source)
@@ -186,18 +198,28 @@ def export(source: str | Path, fmt: str, outdir: str | Path) -> Path:
         import TechDrawGui
 
         TechDrawGui.exportPageAsPdf(pages[0], str(out))
-        return out
+        return [(out, _nothing)]
     objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
     if not objs:
         raise ExportError("nothing visible to export")
-    from . import config
-
     # every solid format is made from the gathered parts, so hidden objects and hardware are treated alike in all of them
-    shapes, _hardware, _noshape = gather_shapes(objs, config.Settings().include_hardware, visible_only=True)
+    shapes, hardware, _noshape = gather_shapes(objs, config.Settings().include_hardware, visible_only=True)
     if not shapes:
+        if fmt == "stl" and any(hasattr(o, "Mesh") for o in objs):   # a document of mesh objects has no solids to gather
+            import Mesh
+
+            Mesh.export([o for o in objs if hasattr(o, "Mesh")], str(out))
+            return [(out, _nothing)]
+        if hardware:
+            raise ExportError("everything visible is hardware linked from another folder; tick Include hardware in Settings to export it")
+        if any(hasattr(o, "Mesh") for o in objs):
+            raise ExportError("the document only has mesh objects, which can be exported as STL but not as STEP or 3MF")
         raise ExportError("no solid shapes to export")
-    _write_shapes(shapes, fmt, out)
-    return out
+    return [(out, _make_file(shapes, fmt, out))]
+
+
+def _nothing() -> None:
+    return None
 
 
 def _mesh_of(shape):
@@ -206,18 +228,28 @@ def _mesh_of(shape):
     return MeshPart.meshFromShape(Shape=shape, LinearDeflection=0.1, AngularDeflection=0.5)
 
 
-def _write_shapes(shapes, fmt: str, target: Path) -> None:
-    """One file from named shapes: a 3MF with an object per part, a STEP with a named product per part, a binary STL."""
+def _make_file(shapes, fmt: str, target: Path) -> "Callable[[], None]":
+    """One file from named shapes: a 3MF with an object per part, a STEP with a named product per part, a binary STL.
+
+    STEP and STL are written now (FreeCAD, GUI thread). For a 3MF only the tessellation happens now; the returned function merges
+    the vertices and writes the file and needs no FreeCAD, so it can run on another thread."""
     if fmt == "3mf":
         from . import threemf
 
-        parts = []
+        raw = []
         for name, shape in shapes:
             points, triangles = shape.tessellate(TESSELLATION_TOLERANCE)
-            verts, tris = threemf.merge_mesh(points, triangles)
-            parts.append((name, verts, tris))
-        threemf.write_3mf(target, parts)
-    elif fmt == "step":
+            raw.append((name, [(p.x, p.y, p.z) for p in points], [tuple(t) for t in triangles]))
+
+        def finish() -> None:
+            parts = []
+            for name, points, triangles in raw:
+                verts, tris = threemf.merge_mesh(points, triangles)
+                parts.append((name, verts, tris))
+            threemf.write_3mf(target, parts)
+
+        return finish
+    if fmt == "step":
         _write_step(shapes, target)
     else:
         import Mesh
@@ -226,6 +258,7 @@ def _write_shapes(shapes, fmt: str, target: Path) -> None:
         for _name, shape in shapes:
             mesh.addMesh(_mesh_of(shape))
         mesh.write(str(target))
+    return _nothing
 
 
 def _write_step(shapes, target: Path) -> None:

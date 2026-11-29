@@ -293,6 +293,14 @@ class PushDialog(QtWidgets.QDialog):
         return [f for f, box in self.format_boxes.items() if box.isChecked()]
 
 
+def _export_off_gui(source, fmt, outdir):
+    """Reading the document needs the GUI thread; the slow pure-Python part of a 3MF runs here, on the worker."""
+    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir)
+    for _target, finish in jobs:
+        finish()
+    return [target for target, _ in jobs]
+
+
 @guarded
 def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | None:
     """Save the open document (and the open documents it links to), then push it with the changed files it links to."""
@@ -345,7 +353,7 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
     if dlg.format_boxes:
         settings.export_formats = formats
     results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
-                       formats=formats, exporter=lambda *a: worker.on_gui(docs.export, *a))
+                       formats=formats, exporter=_export_off_gui)
     if results is not None:
         lines = []
         for r in results:
