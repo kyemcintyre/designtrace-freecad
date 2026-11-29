@@ -17,7 +17,7 @@ class ErrorsTest(unittest.TestCase):
         self.assertEqual(errors.describe(PermissionError("denied")), "A file problem: denied")
         text = errors.describe(KeyError("id"))
         self.assertIn("KeyError", text)
-        self.assertIn("Report view", text)
+        self.assertIn("0.16", text)
 
     def test_only_unexpected_errors_are_logged(self):
         buf = io.StringIO()

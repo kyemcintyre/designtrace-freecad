@@ -169,6 +169,8 @@ class PullPlan:
 def plan_pull(overview: model.DesignOverview, component_id: int, revision_id: int | None, workdir: str | Path,
               manifest: Manifest, follow: tuple[str, ...] = FOLLOW_LINKS) -> PullPlan:
     """What pulling this revision (default: the open or current one) and everything it pins would do."""
+    if overview.too_old:
+        raise SyncError(model.OLD_SERVER_MESSAGE)
     root = overview.components.get(component_id)
     if root is None:
         raise SyncError("That component is not in the design")

@@ -29,6 +29,8 @@ class Overviews:
     def by_id(self, design_id: int) -> model.DesignOverview:
         if design_id not in self._by_id:
             ov = model.DesignOverview.parse(self.client.staff_design_overview(design_id))
+            if ov.too_old:
+                raise sync.SyncError(model.OLD_SERVER_MESSAGE)
             self._by_id[design_id] = ov
             self._ids[ov.ref] = design_id
         return self._by_id[design_id]

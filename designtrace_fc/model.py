@@ -174,6 +174,10 @@ class ComponentInfo:
                    [(int(c["component_id"]), str(c.get("link", "references"))) for c in d.get("children") or []])
 
 
+OLD_SERVER_MESSAGE = ("This DesignTrace server is older than 0.16: it does not report the links between revisions, so files could be missed. "
+                      "Update DesignTrace (0.16 or newer) and try again.")
+
+
 @dataclass
 class DesignOverview:
     id: int
@@ -181,11 +185,14 @@ class DesignOverview:
     label: str
     components: dict[int, ComponentInfo]
     roots: list[int]
+    too_old: bool = False  # the server does not send the fields added in DesignTrace 0.16 (component flag, revision links)
 
     @classmethod
     def parse(cls, d: dict[str, Any]) -> "DesignOverview":
-        comps = {c.id: c for c in (ComponentInfo.parse(x) for x in d.get("tree") or [])}
-        return cls(int(d["id"]), str(d.get("ref", "")), str(d.get("label", "")), comps, [int(r) for r in d.get("roots") or []])
+        tree = d.get("tree") or []
+        comps = {c.id: c for c in (ComponentInfo.parse(x) for x in tree)}
+        too_old = any("flag" not in c for c in tree) or any("links" not in r for c in tree for r in c.get("revisions") or [])
+        return cls(int(d["id"]), str(d.get("ref", "")), str(d.get("label", "")), comps, [int(r) for r in d.get("roots") or []], too_old)
 
     def walk(self) -> Iterator[tuple[int, ComponentInfo, str]]:
         """Depth-first from the roots: (depth, component, how its parent links to it; '' for a root).

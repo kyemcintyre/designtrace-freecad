@@ -222,20 +222,31 @@ class Client:
             raise ApiError(0, f"The server's reply has no {missing} (a different DesignTrace version?)")
         return reply
 
+    def _create(self, path: str, body: dict[str, Any], what: str) -> dict[str, Any]:
+        """POST that makes a new object. A lost connection leaves it unknown whether the server made it, and a second
+        try would make a duplicate (design and component numbers are never reused), so the message says to check first."""
+        try:
+            reply = self.post(path, body)
+        except ApiError as exc:
+            if exc.code == 0:
+                raise ApiError(0, f"{exc.message} The server may already have created the {what}; check for it before trying again.") from exc
+            raise
+        return self._need(reply, "id", "ref")
+
     def create_design(self, label: str, description: str = "", ownership: str = "workshop") -> dict[str, Any]:
-        return self._need(self.post("designtrace/staff/designs", {"label": label, "description": description, "ownership": ownership}), "id", "ref")
+        return self._create("designtrace/staff/designs", {"label": label, "description": description, "ownership": ownership}, "design")
 
     def create_component(self, design_id: int, type: str, label: str = "", drawing_type: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {"type": type, "label": label}
         if drawing_type:
             body["drawing_type"] = drawing_type
-        return self._need(self.post(f"designtrace/staff/designs/{int(design_id)}/components", body), "id", "ref")
+        return self._create(f"designtrace/staff/designs/{int(design_id)}/components", body, "component")
 
     def create_revision(self, component_id: int, eco_id: int | None = None, description: str = "") -> dict[str, Any]:
         body: dict[str, Any] = {"description": description}
         if eco_id:
             body["eco_id"] = int(eco_id)
-        return self._need(self.post(f"designtrace/staff/components/{int(component_id)}/revisions", body), "id", "ref")
+        return self._create(f"designtrace/staff/components/{int(component_id)}/revisions", body, "revision")
 
     def upload_revision_file(self, revision_id: int, path: str | Path, role: str = "") -> dict[str, Any]:
         """POST staff/revisions/{id}/files: the file goes up base64 in JSON (the whole file is held in memory)."""

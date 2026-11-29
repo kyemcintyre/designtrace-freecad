@@ -11,9 +11,9 @@ revisions for review.
 ## Requirements
 
 - FreeCAD 1.1 or later (built-in Assembly workbench)
-- A DesignTrace server with the staff write endpoints and the `flag` / revision `links` fields of the design overview
-  (DesignTrace pull request #27 until it is released). Browsing, release and compare work on 0.14.0; creating, pushing and pulling
-  assemblies need the newer server
+- DesignTrace **0.16 or newer**, which adds the staff write endpoints and the `flag` / revision `links` fields of the design overview.
+  Browsing, release and compare also work on 0.14.0, but pulling stops with a message there, because without the links an
+  assembly's parts would be missed
 - A Dolibarr user with an API key and the DesignTrace rights for what you do (design, component
   and revision read/write; project time for CAD time)
 
@@ -29,7 +29,7 @@ customer or part number). Pick one to see its component tree: assemblies and dra
 parts they use or depict, each with its revisions and files. Badges show the open or current
 revision and its status, **Needs update** flags, and components that belong to another design
 (*external*, in italics). It needs the `flag` field and the revision `links` on the design overview,
-which need the DesignTrace server changes in pull request #27.
+which are in DesignTrace 0.16 and newer.
 
 ## Pulling and opening
 
@@ -49,7 +49,7 @@ first.
 
 ## Creating and pushing
 
-All three need a DesignTrace server with the write endpoints and a staff API key with
+All three need DesignTrace 0.16 or newer (the write endpoints) and a staff API key with
 the design, component and revision write rights.
 
 - **New design...** asks for a name, description and ownership and creates it on the server (customer and project are set in DesignTrace afterwards).
@@ -85,7 +85,7 @@ Select a component in the browser:
 - **Local** column: *in sync*, *local changes* (you edited the file), *newer on server* (someone pushed or released a different file) or *changed in both*, compared with the file as you last pulled or pushed it. *not pulled* means nothing of it is in your work folder.
 - **Submit for review** sends the Draft revision for review; **Release...** releases the revision in review. DesignTrace's refusal reason is shown as it is (for example a child that is not released yet). Sending a revision back to Draft is done in Dolibarr.
 - **Compare** lists the files of the selected revision against the one before it (no revision selected: the latest two).
-- **Needs update**: when a child is released, the assemblies and drawings that pin an older revision of it are flagged. Pull the new child, open the parent, and **Push**: the file is unchanged but its links now point at newer revisions, so the plugin makes a new Draft revision with the same file and re-pins the links. If the old pin is fine, **No change needed...** acknowledges the link with a note.
+- **Needs update**: when a child is released, the assemblies and drawings that pin an older revision of it are flagged. Pull the new child, open the parent, and **Push**: the file is unchanged but its links now point at newer revisions, so the plugin makes a new Draft revision with the same file and re-pins the links. If the old pin is fine, **No change needed...** acknowledges the link with a note. That needs the DesignTrace right to acknowledge flags (`componentrevision acknowledgeflag`) on top of write access.
 
 ## Presentation files
 

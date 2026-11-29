@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later OR LicenseRef-DesignTrace-Commercial
-"""Regression tests for the code review: key leaking on redirects, unsafe names, damaged manifests, odd server replies, renamed files."""
+"""Regression tests for the code review: key leaking on redirects, unsafe names, damaged manifests, odd server replies, old servers, renamed files."""
 
 import json
 import tempfile
@@ -67,6 +67,33 @@ class ReplyChecksTest(unittest.TestCase):
             self.assertIn("different DesignTrace version", str(ctx.exception))
 
 
+class CreateRetryTest(unittest.TestCase):
+    def client(self, post):
+        c = api.Client("http://localhost", "key")
+        c.post = post
+        return c
+
+    def test_lost_connection_warns_against_a_blind_retry(self):
+        def lost(path, body=None):
+            raise api.ApiError(0, "Cannot reach the server.")
+        for call in (lambda c: c.create_design("X"), lambda c: c.create_component(1, "part"), lambda c: c.create_revision(1)):
+            with self.assertRaises(api.ApiError) as ctx:
+                call(self.client(lost))
+            self.assertIn("may already have created", str(ctx.exception))
+            self.assertIn("Cannot reach the server.", str(ctx.exception))
+
+    def test_server_errors_are_unchanged(self):
+        def refused(path, body=None):
+            raise api.ApiError(409, "A revision is already open")
+        with self.assertRaises(api.ApiError) as ctx:
+            self.client(refused).create_revision(1)
+        self.assertEqual(ctx.exception.code, 409)
+        self.assertNotIn("may already", str(ctx.exception))
+
+    def test_good_reply(self):
+        self.assertEqual(self.client(lambda path, body=None: {"id": 3, "ref": "DSN-0003"}).create_design("X")["ref"], "DSN-0003")
+
+
 class SafeNameTest(unittest.TestCase):
     def test_refused(self):
         for bad in ("", ".", "..", "..x", "a/b", "a\\b", "D:evil.FCStd", "file.txt:stream", "CON", "nul.txt", "COM1", "lpt9.FCStd", "a.FCStd.",
@@ -96,6 +123,31 @@ class ManifestShapeTest(unittest.TestCase):
     def test_fields_from_a_newer_version_are_ignored(self):
         m = self.load({"server": "https://d", "files": {"a": dict(self.ENTRY, brand_new=1)}})
         self.assertEqual(m.entries["a"].component_ref, "P")
+
+
+class OldServerTest(unittest.TestCase):
+    def data(self, drop=None):
+        tree = [comp(10, "ASM-0001", "assembly", [rev(100, "A", [f(1, "ASM-0001-a.FCStd", b"a")])])]
+        tree[0]["flag"] = None
+        for r in tree[0]["revisions"]:
+            r.setdefault("links", [])
+        if drop == "flag":
+            del tree[0]["flag"]
+        if drop == "links":
+            del tree[0]["revisions"][0]["links"]
+        return {"id": 1, "ref": "DSN-0001", "label": "x", "roots": [10], "tree": tree}
+
+    def test_detected_and_pull_refused(self):
+        self.assertFalse(model.DesignOverview.parse(self.data()).too_old)
+        for drop in ("flag", "links"):
+            ov = model.DesignOverview.parse(self.data(drop))
+            self.assertTrue(ov.too_old, drop)
+            with self.assertRaises(sync.SyncError) as ctx:
+                sync.plan_pull(ov, 10, None, tempfile.gettempdir(), sync.Manifest(tempfile.gettempdir(), "https://d"))
+            self.assertIn("0.16", str(ctx.exception))
+
+    def test_an_empty_design_is_not_too_old(self):
+        self.assertFalse(model.DesignOverview.parse({"id": 1, "ref": "DSN-0001", "label": "x", "roots": [], "tree": []}).too_old)
 
 
 class RenamedFileTest(unittest.TestCase):
