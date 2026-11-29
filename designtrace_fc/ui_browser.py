@@ -56,7 +56,7 @@ class BrowserPanel(QtWidgets.QWidget):
         top.addWidget(settings_button)
 
         self.design_tree = QtWidgets.QTreeWidget()
-        self.design_tree.setHeaderLabels(["Design", "Customer", "State"])
+        self.design_tree.setHeaderLabels(["Design", "Customer", "State", "Updated"])
         self.design_tree.setRootIsDecorated(False)
         self.design_tree.itemSelectionChanged.connect(self.design_selected)
         self.more_button = QtWidgets.QPushButton("Load more designs")
@@ -142,7 +142,7 @@ class BrowserPanel(QtWidgets.QWidget):
             return None
 
     def _design_item(self, d: model.DesignSummary) -> QtWidgets.QTreeWidgetItem:
-        item = QtWidgets.QTreeWidgetItem([d.title, d.customer, ", ".join(d.badges)])
+        item = QtWidgets.QTreeWidgetItem([d.title, d.customer, ", ".join(d.badges), d.updated_text])
         item.setData(0, ITEM_DATA, d.id)
         item.setToolTip(0, f"{d.parts} parts, {d.assemblies} assemblies, {d.drawings} drawings")
         if d.needs_action:
@@ -181,14 +181,14 @@ class BrowserPanel(QtWidgets.QWidget):
         client = self._client()
         if client is None:
             return
-        raw = self._call(client.staff_designs, self._query, self._page, PAGE_SIZE)
+        raw = self._call(client.staff_designs, self._query, self._page, PAGE_SIZE, sort="updated")  # most recently changed first
         if raw is None:
             return
         page = model.DesignPage.parse(raw)
         self._designs += page.items
         for d in page.items:
             self.design_tree.addTopLevelItem(self._design_item(d))
-        for col in range(3):
+        for col in range(4):
             self.design_tree.resizeColumnToContents(col)
         self.more_button.setVisible(page.has_more)
         self.say(f"{len(self._designs)} of {page.total} designs")
@@ -226,7 +226,7 @@ class BrowserPanel(QtWidgets.QWidget):
         for comp in overview.unreachable():
             self.component_tree.invisibleRootItem().addChild(self._component_item(comp, ""))
             count += 1
-        self.component_tree.expandAll()
+        self.component_tree.collapseAll()  # starts collapsed: the top-level components, open the ones you want
         for col in range(4):
             self.component_tree.resizeColumnToContents(col)
         if not overview.too_old:

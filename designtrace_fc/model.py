@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Any, Iterator
 
@@ -13,6 +14,13 @@ TYPE_LABEL = {"part": "Part", "assembly": "Assembly", "drawing": "Drawing"}
 DRAWING_TYPE = {1: "concept", 2: "proof", 3: "TDS"}
 FLAG_LABEL = {"needs_update": "Needs update", "indirect": "Indirectly affected"}
 OPEN_STATUSES = (0, 1)  # a Draft or In review revision: the one being worked on
+
+
+def _timestamp(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def human_size(size: int) -> str:
@@ -229,10 +237,18 @@ class DesignSummary:
     drawings: int
     needs: dict[str, bool | None]
     needs_action: bool
+    updated: int = 0  # unix time the design was last modified on the server, 0 when not given
 
     @property
     def title(self) -> str:
         return f"{self.ref}  {self.label}".strip()
+
+    @property
+    def updated_text(self) -> str:
+        """The last-modified time in the computer's time zone, e.g. '2026-11-30 01:12' ('' when unknown)."""
+        if self.updated <= 0:
+            return ""
+        return datetime.fromtimestamp(self.updated).strftime("%Y-%m-%d %H:%M")
 
     @property
     def badges(self) -> list[str]:
@@ -245,7 +261,8 @@ class DesignSummary:
     def parse(cls, d: dict[str, Any]) -> "DesignSummary":
         return cls(int(d["id"]), str(d.get("ref", "")), str(d.get("label", "")), str(d.get("status", "")),
                    str(d.get("customer", "")), int(d.get("parts") or 0), int(d.get("assemblies") or 0),
-                   int(d.get("drawings") or 0), dict(d.get("needs") or {}), bool(d.get("needs_action")))
+                   int(d.get("drawings") or 0), dict(d.get("needs") or {}), bool(d.get("needs_action")),
+                   _timestamp(d.get("date_modification")))
 
 
 @dataclass

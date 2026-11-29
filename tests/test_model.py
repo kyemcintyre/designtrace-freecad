@@ -98,3 +98,18 @@ class ListTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DesignUpdatedTest(unittest.TestCase):
+    BASE = {"id": 7, "ref": "DSN-0007", "label": "x", "status": "active"}
+
+    def test_modified_time_is_read(self):
+        d = model.DesignSummary.parse({**self.BASE, "date_modification": 1795963784})
+        self.assertEqual(d.updated, 1795963784)
+        self.assertRegex(d.updated_text, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
+    def test_missing_or_bad_time_is_blank(self):
+        for value in (None, 0, "", "soon", -5):
+            d = model.DesignSummary.parse({**self.BASE, "date_modification": value})
+            self.assertEqual(d.updated_text, "", value)
+        self.assertEqual(model.DesignSummary.parse(self.BASE).updated_text, "")
