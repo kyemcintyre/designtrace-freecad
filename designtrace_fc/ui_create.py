@@ -266,7 +266,8 @@ VISIBILITY_CHOICES = [("", "Server default"), ("hidden", "Hidden"), ("now", "Vis
 class PushDialog(QtWidgets.QDialog):
     def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None, split: bool = False,
                  pages: dict[str, list[tuple[str, str]]] | None = None, upload_only: bool = False,
-                 ecos: list[dict] | None = None, visibility: str = "", title: str = ""):
+                 ecos: list[dict] | None = None, visibility: str = "", title: str = "",
+                 bodies: dict[str, list[str]] | None = None):
         """`pages` maps a drawing document's path to its TechDraw pages as (name, label) in tree order: they are listed under the PDF
         box to choose and reorder, for each document with more than one."""
         super().__init__(parent)
@@ -322,6 +323,14 @@ class PushDialog(QtWidgets.QDialog):
         if self.page_groups and "pdf" in self.format_boxes:
             self.format_boxes["pdf"].toggled.connect(self._show_pages)
             self._show_pages()
+        self.body_lists: dict[str, QtWidgets.QListWidget] = {}
+        self.body_groups: list[QtWidgets.QGroupBox] = []
+        for path, names in (bodies or {}).items():
+            if len(names) > 1 and "3mf" in self.format_boxes:
+                self._add_body_chooser(layout, refs.get(path, Path(path).stem), path, names)
+        if self.body_groups and "3mf" in self.format_boxes:
+            self.format_boxes["3mf"].toggled.connect(self._show_bodies)
+            self._show_bodies()
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Upload" if upload_only else "Push")
         buttons.accepted.connect(self.accept)
@@ -384,6 +393,46 @@ class PushDialog(QtWidgets.QDialog):
         self.page_lists[path] = lst
         self.page_groups.append(group)
 
+    def _add_body_chooser(self, layout, ref: str, path: str, names: list[str]) -> None:
+        group = QtWidgets.QGroupBox(f"Bodies of {ref} to include in the 3MF")
+        lst = QtWidgets.QListWidget()
+        lst.setMinimumHeight(90)
+        for name in names:
+            item = QtWidgets.QListWidgetItem(name)
+            item.setData(QtCore.Qt.ItemDataRole.UserRole, name)
+            item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.CheckState.Checked)
+            lst.addItem(item)
+        all_, none = QtWidgets.QPushButton("All"), QtWidgets.QPushButton("None")
+        all_.clicked.connect(lambda: self._tick_all(lst, True))
+        none.clicked.connect(lambda: self._tick_all(lst, False))
+        side = QtWidgets.QVBoxLayout()
+        side.addWidget(all_)
+        side.addWidget(none)
+        side.addStretch(1)
+        row = QtWidgets.QHBoxLayout(group)
+        row.addWidget(lst, 1)
+        row.addLayout(side)
+        layout.addWidget(group)
+        self.body_lists[path] = lst
+        self.body_groups.append(group)
+
+    @staticmethod
+    def _tick_all(lst: QtWidgets.QListWidget, on: bool) -> None:
+        for i in range(lst.count()):
+            lst.item(i).setCheckState(QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked)
+
+    def _show_bodies(self) -> None:
+        on = self.format_boxes["3mf"].isChecked()
+        for group in self.body_groups:
+            group.setVisible(on)
+
+    def chosen_bodies(self) -> dict[str, list[str]]:
+        """For each document with a body list: the ticked bodies (names as the export gives them)."""
+        return {path: [lst.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(lst.count())
+                       if lst.item(i).checkState() == QtCore.Qt.CheckState.Checked]
+                for path, lst in self.body_lists.items()}
+
     @staticmethod
     def _move_page(lst: QtWidgets.QListWidget, step: int) -> None:
         row = lst.currentRow()
@@ -412,6 +461,9 @@ class PushDialog(QtWidgets.QDialog):
         if "pdf" in self.format_boxes and self.format_boxes["pdf"].isChecked() and any(not names for names in self.chosen_pages().values()):
             QtWidgets.QMessageBox.warning(self, "DesignTrace", "Tick at least one page for the PDF, or untick PDF.")
             return
+        if "3mf" in self.format_boxes and self.format_boxes["3mf"].isChecked() and any(not names for names in self.chosen_bodies().values()):
+            QtWidgets.QMessageBox.warning(self, "DesignTrace", "Tick at least one body for the 3MF, or untick 3MF.")
+            return
         super().accept()
 
     def chosen_formats(self) -> list[str]:
@@ -432,7 +484,7 @@ def _upload_only(settings: config.Settings, parent, client, pset: pushset.PushSe
             "Change the document and push to start a new revision, or unlock the revision in DesignTrace.")
         return None
     dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset, upload_only=True), upload_only=True,
-                     visibility=settings.file_visibility)
+                     visibility=settings.file_visibility, bodies=_solid_bodies(pset, upload_only=True))
     if not dlg.format_boxes:
         QtWidgets.QMessageBox.information(parent, "DesignTrace", "Nothing to push, and no presentation format applies to this component.")
         return None
@@ -447,7 +499,7 @@ def _upload_only(settings: config.Settings, parent, client, pset: pushset.PushSe
         settings.split_exports = dlg.chosen_split()
     settings.file_visibility = dlg.chosen_visibility()
     results = run_call(parent, pushset.export_unchanged, pset, client, formats,
-                       functools.partial(_export_off_gui, split=dlg.chosen_split(), pages=dlg.chosen_pages()),
+                       functools.partial(_export_off_gui, split=dlg.chosen_split(), pages=dlg.chosen_pages(), bodies=dlg.chosen_bodies()),
                        visibility=dlg.chosen_visibility())
     if results is not None:
         lines = []
@@ -470,10 +522,28 @@ def _drawing_pages(pset: pushset.PushSet, upload_only: bool = False) -> dict[str
     return found
 
 
-def _export_off_gui(source, fmt, outdir, split=None, pages=None):
+def _solid_bodies(pset: pushset.PushSet, upload_only: bool = False) -> dict[str, list[str]]:
+    """The bodies (names) of each part or assembly document in the push (or upload) that is open in FreeCAD, for the 3MF chooser.
+    Only documents with more than one body are listed. GUI thread."""
+    found = {}
+    for item in pset.items:
+        takes_files = item.export_target is not None if upload_only else (item.plan.will_push or item.export_target is not None)
+        if item.component.type in ("part", "assembly") and takes_files:
+            doc = docs.loaded_document(item.path)
+            if doc is not None:
+                try:
+                    names = docs.solid_parts(doc)
+                except Exception:   # a document whose shapes cannot be read: no chooser, the export reports its own problem
+                    continue
+                if len(names) > 1:
+                    found[str(item.path)] = names
+    return found
+
+
+def _export_off_gui(source, fmt, outdir, split=None, pages=None, bodies=None):
     """Reading the document needs the GUI thread; the slow pure-Python part of a 3MF (or the joining of PDF pages) runs here, on the worker.
     `pages` maps a document's path to the TechDraw pages to put in its PDF, in order."""
-    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split, (pages or {}).get(str(source)))
+    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split, (pages or {}).get(str(source)), (bodies or {}).get(str(source)))
     for _target, finish in jobs:
         finish()
     return [target for target, _ in jobs]
@@ -483,7 +553,7 @@ def _run_push(settings: config.Settings, parent, client, manifest, pset: pushset
               title: str = "") -> list[pushset.SetResult] | None:
     """Ask what to push (notes, details, formats, visibility), push the set and report."""
     dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset),
-                     ecos=ecos, visibility=settings.file_visibility, title=title)
+                     ecos=ecos, visibility=settings.file_visibility, title=title, bodies=_solid_bodies(pset))
     if not dlg.exec():
         return None
     formats = dlg.chosen_formats()
@@ -496,7 +566,7 @@ def _run_push(settings: config.Settings, parent, client, manifest, pset: pushset
     if dlg.visibility_box is not None:
         settings.file_visibility = dlg.chosen_visibility()
     results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(), dlg.chosen_eco(),
-                       formats=formats, exporter=functools.partial(_export_off_gui, split=split, pages=pages),
+                       formats=formats, exporter=functools.partial(_export_off_gui, split=split, pages=pages, bodies=dlg.chosen_bodies()),
                        details=dlg.revision_details(), visibility=dlg.chosen_visibility())
     if results is not None:
         lines = []

@@ -218,6 +218,7 @@ def save_linked_changes(doc) -> list[str]:
 
 def _prepare_pdf(doc, out: Path, names: list[str] | None):
     """Draw each chosen TechDraw page to its own PDF (GUI thread); returns the `finish()` that joins them into `out`."""
+    import functools
     import shutil
     import tempfile
 
@@ -234,7 +235,7 @@ def _prepare_pdf(doc, out: Path, names: list[str] | None):
         import TechDrawGui
 
         TechDrawGui.exportPageAsPdf(by_name[chosen[0]], str(out))
-        return _nothing
+        return functools.partial(pdfmerge.repair, out)
     import TechDrawGui
 
     tmp = Path(tempfile.mkdtemp(prefix="designtrace-pdf-"))
@@ -254,6 +255,7 @@ def _prepare_pdf(doc, out: Path, names: list[str] | None):
                 raise ExportError("a TechDraw page was not written to PDF")
             try:
                 pdfmerge.merge(files, out)
+                pdfmerge.repair(out)
             except pdfmerge.MergeError as exc:
                 raise ExportError(str(exc)) from None
         finally:
@@ -280,17 +282,30 @@ def pdf_pages(doc) -> list[tuple[str, str]]:
     return [(o.Name, o.Label) for o in found]
 
 
-def export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None, pages: list[str] | None = None) -> "Path | list[Path]":
+def export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None, pages: list[str] | None = None,
+           bodies: list[str] | None = None) -> "Path | list[Path]":
     """Write the open document's STEP, STL, 3MF or PDF (its first TechDraw page) into `outdir`; raises ExportError.
     Returns the file, or the list of files when split into one per part."""
-    jobs = prepare_export(source, fmt, outdir, split, pages)
+    jobs = prepare_export(source, fmt, outdir, split, pages, bodies)
     for _target, finish in jobs:
         finish()
     return jobs[0][0] if len(jobs) == 1 else [t for t, _ in jobs]
 
 
+def solid_parts(doc) -> list[str]:
+    """The names a solid export (STEP, STL, 3MF) of this open document would give its parts, in order: the bodies the Push dialog
+    lets you choose from. Empty when nothing visible has a solid shape. GUI thread."""
+    from . import config
+
+    objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
+    if not objs:
+        return []
+    shapes, _hardware, _noshape = gather_shapes(objs, config.Settings().include_hardware, visible_only=True)
+    return [name for name, _shape in shapes]
+
+
 def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None,
-                   pages: list[str] | None = None) -> "list[tuple[Path, Callable[[], None]]]":
+                   pages: list[str] | None = None, bodies: list[str] | None = None) -> "list[tuple[Path, Callable[[], None]]]":
     """The part of an export that needs FreeCAD (run on the GUI thread): reads the document and returns, for each file to make,
     its path and a `finish()` that completes it. For a 3MF the slow pure-Python part (merging vertices, writing the file) is in
     `finish()`, so a push can run it off the GUI thread; the other formats are written here and `finish()` does nothing.
@@ -299,7 +314,9 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
     (`<source>-<part>.<fmt>`), so a component can carry several; otherwise one file.
 
     A PDF has one page per TechDraw page: those named in `pages`, in that order (default: all of them, in tree order). Each page is
-    drawn here and the pages are joined in `finish()`."""
+    drawn here and the pages are joined in `finish()`.
+
+    A 3MF holds only the parts named in `bodies` (default: all of them), as `solid_parts()` names them."""
     from . import config
     from .exports import ExportError, export_path
 
@@ -326,6 +343,10 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
         if any(hasattr(o, "Mesh") for o in objs):
             raise ExportError("the document only has mesh objects, which can be exported as STL but not as STEP or 3MF")
         raise ExportError("no solid shapes to export")
+    if fmt == "3mf" and bodies is not None:
+        shapes = [(name, shape) for name, shape in shapes if name in bodies]
+        if not shapes:
+            raise ExportError("no body is selected for the 3MF")
     if split is None:
         split = settings.split_exports
     if split and len(shapes) > 1:

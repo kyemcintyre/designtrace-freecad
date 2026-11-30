@@ -64,6 +64,78 @@ class ApiTest(unittest.TestCase):
         Handler.routes[("GET", "/api/index.php/designtrace/staff/triage")] = (200, {"ecos": [{"id": 2, "ref": "ECO-0002", "summary": "s"}, {"ref": "x"}]})
         self.assertEqual([e["ref"] for e in self.client().staff_open_ecos()], ["ECO-0002"])
 
+    def test_a_failed_name_lookup_is_retried(self):
+        import socket
+        import urllib.error
+        from unittest import mock
+
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/triage")] = (200, {"ecos": []})
+        real = api._OPENER.open
+        calls = {"n": 0}
+
+        def flaky(req, timeout=None):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+            return real(req, timeout=timeout)
+
+        sleeps = []
+        with mock.patch.object(api._OPENER, "open", flaky), mock.patch.object(api, "_sleep", sleeps.append):
+            self.assertEqual(self.client().staff_open_ecos(), [])
+        self.assertEqual((calls["n"], sleeps), (3, [0.5, 1.5]))
+
+    def test_a_lookup_that_keeps_failing_is_reported_after_the_retries(self):
+        import socket
+        import urllib.error
+        from unittest import mock
+
+        def broken(req, timeout=None):
+            raise urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+
+        with mock.patch.object(api._OPENER, "open", broken), mock.patch.object(api, "_sleep", lambda s: None):
+            with self.assertRaises(api.ApiError) as ctx:
+                self.client().get("designtrace/staff/triage")
+        self.assertIn("Cannot reach the server", str(ctx.exception))
+        self.assertFalse(ctx.exception.uncertain)
+
+    def test_a_download_retries_a_failed_name_lookup_too(self):
+        import socket
+        import tempfile
+        import urllib.error
+        from pathlib import Path
+        from unittest import mock
+
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/files/3/content")] = (200, b"data")
+        real = api._OPENER.open
+        calls = {"n": 0}
+
+        def flaky(req, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+            return real(req, timeout=timeout)
+
+        with mock.patch.object(api._OPENER, "open", flaky), mock.patch.object(api, "_sleep", lambda s: None), \
+                tempfile.TemporaryDirectory() as d:
+            self.client().download_file(3, Path(d, "f.bin"))
+            self.assertEqual(Path(d, "f.bin").read_bytes(), b"data")
+        self.assertEqual(calls["n"], 2)
+
+    def test_a_timeout_is_not_retried(self):
+        import urllib.error
+        from unittest import mock
+
+        calls = []
+
+        def slow(req, timeout=None):
+            calls.append(1)
+            raise urllib.error.URLError(TimeoutError("timed out"))
+
+        with mock.patch.object(api._OPENER, "open", slow), mock.patch.object(api, "_sleep", lambda s: None):
+            with self.assertRaises(api.ApiError):
+                self.client().post("designtrace/staff/files/1/visibility", {"visibility": "now"})
+        self.assertEqual(len(calls), 1)   # the request may have been sent: a POST must not be repeated
+
     # -- normalise_url ----------------------------------------------------------------------
 
     def test_normalise_url(self):

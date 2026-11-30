@@ -8,6 +8,7 @@ writes (classic objects, no object or cross-reference streams); anything else it
 from __future__ import annotations
 
 import re
+import zlib
 from pathlib import Path
 
 
@@ -44,6 +45,54 @@ def merge(inputs: list[str | Path], output: str | Path) -> None:
         raise
     except Exception as exc:   # a damaged file must not escape as ValueError/IndexError, which the push would not catch
         raise MergeError(f"A PDF page could not be read ({type(exc).__name__}); install pypdf in FreeCAD's Python to join it") from None
+
+
+def repair(path: str | Path) -> bool:
+    """Fix what FreeCAD's PDF writer gets wrong in a finished file, in place; True when it changed something. Today that is a colour
+    operator written without its operands (a bare `SCN`), which poppler tolerates but Acrobat reports as "an error exists on this page".
+    A file this cannot read is left exactly as it is."""
+    path = Path(path)
+    fixed: list[int] = []
+    try:
+        data = path.read_bytes()
+        out = _join([data], fixed)
+    except Exception:   # unusual file (object streams, encryption...): not ours to rewrite
+        return False
+    if not fixed:
+        return False
+    tmp = path.with_name(path.name + ".fixed")
+    try:
+        tmp.write_bytes(out)
+        tmp.replace(path)
+    except OSError:   # a full disk or a locked file must not fail an export that already worked
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+_BARE_COLOUR = re.compile(rb"(?m)^[ \t]*(?:SCN|scn|SC|sc)[ \t]*(?:\r?\n|\Z)")
+
+
+def _repair_content(text: bytes, stream: bytes) -> tuple[bytes, bytes] | None:
+    """(dict text, stream) with operand-less colour operators removed from a Flate page-content stream, or None when there is nothing to fix."""
+    if b"/DecodeParms" in text:
+        return None
+    if b"/Filter" not in text:   # not compressed (another writer, or a PDF that was saved uncompressed)
+        cleaned = _BARE_COLOUR.sub(b"", stream)
+        return (text, cleaned) if cleaned != stream else None
+    if b"/FlateDecode" not in text or b"/FlateDecode" in text.replace(b"/FlateDecode", b"", 1):
+        return None
+    try:
+        raw = zlib.decompress(stream)
+    except zlib.error:
+        return None
+    cleaned = _BARE_COLOUR.sub(b"", raw)
+    if cleaned == raw:
+        return None
+    return text, zlib.compress(cleaned, 6)
 
 
 # -- built-in joiner ----------------------------------------------------------------------------------------------
@@ -268,7 +317,7 @@ def join(pdfs: list[bytes]) -> bytes:
         raise MergeError(f"The PDF is damaged or unusual ({type(exc).__name__})") from None
 
 
-def _join(pdfs: list[bytes]) -> bytes:
+def _join(pdfs: list[bytes], fixed: list[int] | None = None) -> bytes:
     numbered: list[tuple[int, bytes]] = []
     next_num = 3                  # 1 = catalog, 2 = page tree
     page_refs: list[int] = []
@@ -294,6 +343,16 @@ def _join(pdfs: list[bytes]) -> bytes:
             if n in by_page_all:
                 text = _without_key(text, b"/Parent")
             stack += _refs(text)
+        contents: set[int] = set()   # the page content streams: the only ones looked at for repair
+        for n, _attrs in pages:
+            value = _key_of(objs[n].text, b"/Contents") or b""
+            todo = _refs(value)
+            while todo:
+                c = todo.pop()
+                if c in objs and objs[c].stream is None:
+                    todo += _refs(objs[c].text)   # an indirect array of streams
+                else:
+                    contents.add(c)
         mapping = {old: next_num + i for i, old in enumerate(sorted(needed))}
         next_num += len(mapping)
         by_page = dict(pages)
@@ -309,8 +368,14 @@ def _join(pdfs: list[bytes]) -> bytes:
                 text = text.rstrip()[:-2] + b"\n" + extra + b"/Parent 2 0 R\n>>"
                 page_refs.append(mapping[old])
             if o.stream is not None:
-                text = _fix_length(text, len(o.stream))
-                blob = text + b"\nstream\n" + o.stream + b"\nendstream"
+                stream = o.stream
+                if fixed is not None and old in contents:
+                    repaired = _repair_content(text, stream)
+                    if repaired is not None:
+                        text, stream = repaired
+                        fixed.append(mapping[old])
+                text = _fix_length(text, len(stream))
+                blob = text + b"\nstream\n" + stream + b"\nendstream"
             else:
                 blob = text
             numbered.append((mapping[old], blob))
