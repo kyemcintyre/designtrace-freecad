@@ -67,6 +67,35 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(d.lines({13: "PRT-0013"}), ["+ uses ASM-0002 B x1", "~ uses PRT-0001 A x1", "- uses PRT-0013"])
         self.assertFalse(links.diff(wanted, [L(1, 110, 11, "uses", 2.0), L(2, 120, 12, "uses", 1.0)]).same)
 
+    def test_preview_shows_every_link_against_the_server(self):
+        L = model.LinkInfo
+        refs = [R(self.p("PRT-0001-a.FCStd")), R(self.p("ASM-0002-sub.FCStd")), R(self.p("ASM-0002-sub.FCStd")), R("/tmp/x/Lib-Magnet.FCStd")]
+        server = [L(1, 105, 11, "uses", 1.0), L(3, 130, 13, "uses", 2.0)]
+        rows = links.preview(self.parent("assembly"), refs, self.m, server, {13: "PRT-0013"})
+        self.assertEqual([(r.state, r.name) for r in rows],
+                         [("unknown", "Lib-Magnet.FCStd"), ("new", "ASM-0002"), ("changed", "PRT-0001"), ("removed", "PRT-0013")])
+        by = {r.name: r for r in rows}
+        self.assertEqual(by["ASM-0002"].detail, "uses ASM-0002 B x2")      # two App::Links of the same file add up
+        self.assertEqual(by["PRT-0001"].note, "pins another revision")
+        self.assertIn("pull it", by["Lib-Magnet.FCStd"].note)
+
+    def test_preview_of_a_matching_document_is_all_same(self):
+        L = model.LinkInfo
+        refs = [R(self.p("PRT-0001-a.FCStd"))]
+        rows = links.preview(self.parent("assembly"), refs, self.m, [L(1, 110, 11, "uses", 1.0)])
+        self.assertEqual([(r.state, r.note) for r in rows], [("same", "")])
+
+    def test_preview_says_what_changed_in_a_link(self):
+        L = model.LinkInfo
+        refs = [R(self.p("PRT-0001-a.FCStd"), links.LINK, 3)]
+        rows = links.preview(self.parent("assembly"), refs, self.m, [L(1, 110, 11, "references", None)])
+        self.assertEqual(rows[0].state, "changed")
+        self.assertIn("was references", rows[0].note)
+        self.assertIn("quantity was 0", rows[0].note)
+
+    def test_preview_with_no_links_on_either_side_is_empty(self):
+        self.assertEqual(links.preview(self.parent("assembly"), [], self.m, []), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -78,6 +78,8 @@ sources of TechDraw views) and keeps DesignTrace's links in step with them, `Use
 
 One FreeCAD file is one component. Uploads are base64 in JSON, so the server's PHP upload limits apply (about a third more is sent than the file's size). The plugin sends them from a temporary file in pieces, so it does not hold the whole file in memory; the server does.
 
+**Show links...** (toolbar and menu) previews this without pushing: every link the open assembly or drawing has, against the Draft on DesignTrace (or the latest release when there is no Draft), marked *to add*, *to change*, *to remove*, *in step*, or *not in DesignTrace* for a linked file that is not a component yet. Nothing is sent.
+
 An assembly or drawing has to be **open in FreeCAD** for its links to be read. If a changed assembly that is linked from the one you push is not open, the Push dialog warns that its links were not read (a new revision of it would start without links); open it and push again.
 
 ## Revision workflow

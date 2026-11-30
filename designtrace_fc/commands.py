@@ -9,7 +9,7 @@ from PySide import QtCore, QtWidgets
 
 from . import config, timer
 
-COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_NewDesign", "DesignTrace_AddDocument", "DesignTrace_Push", "DesignTrace_StartTimer", "DesignTrace_StopTimer", "DesignTrace_Settings"]
+COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_NewDesign", "DesignTrace_AddDocument", "DesignTrace_Push", "DesignTrace_Links", "DesignTrace_StartTimer", "DesignTrace_StopTimer", "DesignTrace_Settings"]
 
 _RESOURCES = os.path.join(os.path.dirname(os.path.dirname(__file__)), "Resources")
 
@@ -130,6 +130,23 @@ class PushCommand:
             _message("pushed " + ", ".join(f"{r.component_ref} -> {r.revision_ref}" for r in results))
 
 
+class LinksCommand:
+    def GetResources(self):
+        return {
+            "Pixmap": _icon("links"),
+            "MenuText": "Show links...",
+            "ToolTip": "Show the links in the open document against DesignTrace's, without pushing",
+        }
+
+    def IsActive(self):
+        return FreeCAD.ActiveDocument is not None
+
+    def Activated(self):
+        from . import ui_links
+
+        ui_links.show_links(_settings(), FreeCADGui.getMainWindow())
+
+
 class StartTimerCommand:
     def GetResources(self):
         return {"Pixmap": _icon("timer_start"), "MenuText": "Start CAD timer", "ToolTip": "Start timing CAD work on the open document's component"}
@@ -166,6 +183,7 @@ def register():
         "DesignTrace_NewDesign": NewDesignCommand,
         "DesignTrace_AddDocument": AddDocumentCommand,
         "DesignTrace_Push": PushCommand,
+        "DesignTrace_Links": LinksCommand,
         "DesignTrace_StartTimer": StartTimerCommand,
         "DesignTrace_StopTimer": StopTimerCommand,
         "DesignTrace_Settings": SettingsCommand,

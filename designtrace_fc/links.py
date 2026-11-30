@@ -129,3 +129,54 @@ def diff(wanted: list[WantedLink], current: list[model.LinkInfo]) -> LinkDiff:
         elif l.child_revision_id != w.child_revision_id or l.type != w.type or (w.qty or 0) != (l.qty or 0):
             change.append(w)
     return LinkDiff(add, change, list(have.values()))
+
+
+@dataclass
+class PreviewRow:
+    state: str     # same | new | changed | removed | unknown
+    name: str      # the linked component (or file, when it is not one)
+    detail: str    # what the link is: "uses PRT-0001 B x4"
+    note: str      # how it differs from DesignTrace, or what is wrong
+
+
+STATE_ORDER = {"unknown": 0, "new": 1, "changed": 2, "removed": 3, "same": 4}
+
+
+def _describe(type_: str, ref: str, rev: str, qty: float | None) -> str:
+    return f"{type_} {ref} {rev}".rstrip() + (f" x{qty:g}" if qty else "")
+
+
+def preview(parent: model.ComponentInfo, refs: list[Reference], manifest: Manifest, server_links: list[model.LinkInfo],
+            names: dict[int, str] | None = None, own_path: str | Path | None = None) -> list[PreviewRow]:
+    """Every link the open document has, against what DesignTrace has for it: what a push would add, change or remove, and the
+    files it links to that DesignTrace does not know. Nothing is sent. `names` maps component ids to numbers (for removed links)."""
+    names = names or {}
+    wanted, unresolved = resolve(parent, refs, manifest, own_path)
+    d = diff(wanted, server_links)
+    have = {l.child_component_id: l for l in server_links}
+    added = {w.child_component_id for w in d.add}
+    changed = {w.child_component_id for w in d.change}
+    rows: list[PreviewRow] = []
+    for w in wanted:
+        detail = _describe(w.type, w.child_ref, w.child_rev, w.qty)
+        if w.child_component_id in added:
+            rows.append(PreviewRow("new", w.child_ref, detail, "not on DesignTrace yet"))
+        elif w.child_component_id in changed:
+            old = have[w.child_component_id]
+            what = []
+            if old.child_revision_id != w.child_revision_id:
+                what.append("pins another revision")
+            if old.type != w.type:
+                what.append(f"was {old.type}")
+            if (old.qty or 0) != (w.qty or 0):
+                what.append(f"quantity was {old.qty or 0:g}")
+            rows.append(PreviewRow("changed", w.child_ref, detail, ", ".join(what)))
+        else:
+            rows.append(PreviewRow("same", w.child_ref, detail, ""))
+    for path in unresolved:
+        rows.append(PreviewRow("unknown", Path(path).name, "", "not a DesignTrace file: add it, or pull it, before pushing"))
+    for l in d.remove:
+        rows.append(PreviewRow("removed", names.get(l.child_component_id, f"component {l.child_component_id}"),
+                               f"{l.type}", "on DesignTrace, no longer in the document"))
+    rows.sort(key=lambda r: (STATE_ORDER[r.state], r.name))
+    return rows
