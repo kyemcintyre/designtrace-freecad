@@ -84,7 +84,24 @@ def _external_file(obj, doc) -> str | None:
 def _follow(obj):
     """The object an App::Link points at (itself for anything else)."""
     linked = getattr(obj, "LinkedObject", None) if obj.TypeId.startswith("App::Link") else None
+    if isinstance(linked, tuple) and linked:   # a link to a sub-element is (object, "Face1")
+        linked = linked[0]
     return linked if linked is not None and hasattr(linked, "Document") else obj
+
+
+def _as_objects(value):
+    """Document objects from a link property's value: an object, a list of them, or (object, [sub-names]) pairs
+    (XSource, link lists with sub-elements and some Assembly properties give tuples). Anything else is dropped."""
+    if value is None:
+        return []
+    if hasattr(value, "TypeId"):
+        return [value]
+    if isinstance(value, (list, tuple)):
+        found = []
+        for item in value:
+            found += _as_objects(item[0] if isinstance(item, tuple) and item else item) if not isinstance(item, str) else []
+        return found
+    return []
 
 
 def references(doc):
@@ -101,14 +118,14 @@ def references(doc):
                 refs.append(Reference(path, LINK, max(1, count)))
         elif tid.startswith("TechDraw::DrawView"):
             for prop in ("Source", "XSource"):
-                for src in getattr(obj, prop, None) or []:
+                for src in _as_objects(getattr(obj, prop, None)):
                     path = _external_file(_follow(src), doc)
                     if path:
                         refs.append(Reference(path, VIEW))
         elif tid.startswith("TechDraw::"):
             continue
         else:
-            for dep in getattr(obj, "OutList", None) or []:
+            for dep in _as_objects(getattr(obj, "OutList", None)):
                 path = _external_file(dep, doc)
                 if path:
                     refs.append(Reference(path, OTHER))
@@ -325,6 +342,8 @@ def is_foreign_link(obj) -> bool:
     try:
         if obj.TypeId == "App::Link":
             linked = obj.LinkedObject
+            if isinstance(linked, tuple) and linked:
+                linked = linked[0]
             if linked is None or linked.Document == obj.Document:
                 return False
             import os
@@ -349,7 +368,7 @@ def gather_shapes(objs, include_hardware: bool = False, visible_only: bool = Fal
 
     def walk(root, obj, sub, top):
         if obj.TypeId in CONTAINERS:
-            for child in getattr(obj, "Group", []):
+            for child in _as_objects(getattr(obj, "Group", None)):
                 if child.TypeId in SKIPPED_CHILDREN or child.TypeId.startswith("Sketcher"):
                     continue
                 if visible_only and not getattr(child, "Visibility", True):
