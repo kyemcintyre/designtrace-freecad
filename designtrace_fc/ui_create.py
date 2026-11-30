@@ -254,7 +254,10 @@ def describe_set(pset: pushset.PushSet) -> str:
 
 
 class PushDialog(QtWidgets.QDialog):
-    def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None, split: bool = False):
+    def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None, split: bool = False,
+                 pages: dict[str, list[tuple[str, str]]] | None = None):
+        """`pages` maps a drawing document's path to its TechDraw pages as (name, label) in tree order: they are listed under the PDF
+        box to choose and reorder, for each document with more than one."""
         super().__init__(parent)
         root = pset.items[-1].component
         self.setWindowTitle(f"Push {root.ref}")
@@ -287,12 +290,78 @@ class PushDialog(QtWidgets.QDialog):
             self.split_box = QtWidgets.QCheckBox("One file per part (STEP, STL, 3MF: a file for each part of an assembly)")
             self.split_box.setChecked(split)
             layout.addWidget(self.split_box)
+        self.page_lists: dict[str, QtWidgets.QListWidget] = {}
+        self.page_groups: list[QtWidgets.QGroupBox] = []
+        refs = {str(i.path): i.component.ref for i in pset.items}
+        for path, found in (pages or {}).items():
+            if len(found) > 1 and "pdf" in self.format_boxes:
+                self._add_page_chooser(layout, path, refs.get(path, Path(path).stem), found)
+        if self.page_groups and "pdf" in self.format_boxes:
+            self.format_boxes["pdf"].toggled.connect(self._show_pages)
+            self._show_pages()
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Push")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.setMinimumSize(460, 300)
+
+    def _add_page_chooser(self, layout, path: str, ref: str, found: list[tuple[str, str]]) -> None:
+        group = QtWidgets.QGroupBox(f"Pages of the {ref} PDF (tick to include, drag or use the buttons to reorder)")
+        lst = QtWidgets.QListWidget()
+        lst.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
+        lst.setDefaultDropAction(QtCore.Qt.DropAction.MoveAction)
+        lst.setMinimumHeight(110)
+        for name, label in found:
+            item = QtWidgets.QListWidgetItem(label if label == name else f"{label}  ({name})")
+            item.setData(QtCore.Qt.ItemDataRole.UserRole, name)
+            item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(QtCore.Qt.CheckState.Checked)
+            lst.addItem(item)
+        lst.setCurrentRow(0)
+        up, down = QtWidgets.QPushButton("Move up"), QtWidgets.QPushButton("Move down")
+        up.clicked.connect(lambda: self._move_page(lst, -1))
+        down.clicked.connect(lambda: self._move_page(lst, 1))
+        buttons = QtWidgets.QVBoxLayout()
+        buttons.addWidget(up)
+        buttons.addWidget(down)
+        buttons.addStretch(1)
+        row = QtWidgets.QHBoxLayout(group)
+        row.addWidget(lst, 1)
+        row.addLayout(buttons)
+        layout.addWidget(group)
+        self.page_lists[path] = lst
+        self.page_groups.append(group)
+
+    @staticmethod
+    def _move_page(lst: QtWidgets.QListWidget, step: int) -> None:
+        row = lst.currentRow()
+        target = row + step
+        if row < 0 or not 0 <= target < lst.count():
+            return
+        item = lst.takeItem(row)
+        lst.insertItem(target, item)
+        lst.setCurrentRow(target)
+
+    def _show_pages(self) -> None:
+        on = self.format_boxes["pdf"].isChecked()
+        for group in self.page_groups:
+            group.setVisible(on)
+
+    def chosen_pages(self) -> dict[str, list[str]]:
+        """For each document with a page list: the ticked TechDraw pages, in the order shown."""
+        out = {}
+        for path, lst in self.page_lists.items():
+            names = [lst.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(lst.count())
+                     if lst.item(i).checkState() == QtCore.Qt.CheckState.Checked]
+            out[path] = names
+        return out
+
+    def accept(self) -> None:
+        if "pdf" in self.format_boxes and self.format_boxes["pdf"].isChecked() and any(not names for names in self.chosen_pages().values()):
+            QtWidgets.QMessageBox.warning(self, "DesignTrace", "Tick at least one page for the PDF, or untick PDF.")
+            return
+        super().accept()
 
     def chosen_formats(self) -> list[str]:
         return [f for f, box in self.format_boxes.items() if box.isChecked()]
@@ -301,9 +370,21 @@ class PushDialog(QtWidgets.QDialog):
         return self.split_box is not None and self.split_box.isChecked()
 
 
-def _export_off_gui(source, fmt, outdir, split=None):
-    """Reading the document needs the GUI thread; the slow pure-Python part of a 3MF runs here, on the worker."""
-    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split)
+def _drawing_pages(pset: pushset.PushSet) -> dict[str, list[tuple[str, str]]]:
+    """The TechDraw pages (name, label) of each drawing document in the push that is open in FreeCAD, in tree order."""
+    found = {}
+    for item in pset.items:
+        if item.component.type == "drawing" and item.plan.will_push:
+            doc = docs.loaded_document(item.path)
+            if doc is not None:
+                found[str(item.path)] = docs.pdf_pages(doc)
+    return found
+
+
+def _export_off_gui(source, fmt, outdir, split=None, pages=None):
+    """Reading the document needs the GUI thread; the slow pure-Python part of a 3MF (or the joining of PDF pages) runs here, on the worker.
+    `pages` maps a document's path to the TechDraw pages to put in its PDF, in order."""
+    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split, (pages or {}).get(str(source)))
     for _target, finish in jobs:
         finish()
     return [target for target, _ in jobs]
@@ -354,17 +435,18 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
     if not pset.ready:
         QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push: {b.component_ref} and its links are already on the server.")
         return None
-    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports)
+    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset))
     if not dlg.exec():
         return None
     formats = dlg.chosen_formats()
+    pages = dlg.chosen_pages()
     split = dlg.chosen_split()
     if dlg.format_boxes:
         settings.export_formats = formats
     if dlg.split_box is not None:
         settings.split_exports = split
     results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
-                       formats=formats, exporter=functools.partial(_export_off_gui, split=split))
+                       formats=formats, exporter=functools.partial(_export_off_gui, split=split, pages=pages))
     if results is not None:
         lines = []
         for r in results:

@@ -114,5 +114,20 @@ class TupleLinkTest(unittest.TestCase):
         self.assertEqual(got, [child, child])
 
 
+class PdfPagesTest(unittest.TestCase):
+    def obj(self, name, type_id="TechDraw::DrawPage", group=None):
+        o = types.SimpleNamespace(Name=name, Label=name.lower(), TypeId=type_id)
+        if group is not None:
+            o.Group = group
+        return o
+
+    def test_pages_in_tree_order_with_groups_and_strays(self):
+        p1, p2, p3, stray = self.obj("P1"), self.obj("P2"), self.obj("P3"), self.obj("Stray")
+        folder = self.obj("Folder", "App::DocumentObjectGroup", [p2, self.obj("Box", "Part::Box")])
+        doc = types.SimpleNamespace(RootObjects=[p1, folder, p3], Objects=[p3, p2, p1, stray])
+        self.assertEqual([n for n, _l in docs.pdf_pages(doc)], ["P1", "P2", "P3", "Stray"])
+        self.assertEqual(docs.pdf_pages(doc)[0], ("P1", "p1"))
+
+
 if __name__ == "__main__":
     unittest.main()
