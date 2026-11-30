@@ -91,5 +91,28 @@ class ReferenceMapTest(unittest.TestCase):
         self.assertNotIn(docs.path_key("/w/closed.FCStd"), found)
 
 
+class TupleLinkTest(unittest.TestCase):
+    """FreeCAD hands back (object, sub-names) for links to sub-elements; that crashed Push ('tuple' has no attribute 'TypeId')."""
+
+    def obj(self, type_id, doc, **props):
+        return types.SimpleNamespace(TypeId=type_id, Document=doc, **props)
+
+    def test_references_accept_tuples_in_link_properties(self):
+        here = types.SimpleNamespace(Name="A", FileName="/w/a.FCStd")
+        there = types.SimpleNamespace(Name="B", FileName="/w/b.FCStd")
+        other = self.obj("Part::Box", there)
+        view = self.obj("TechDraw::DrawViewPart", here, Source=[], XSource=[(other, ["Face1"])])
+        link = self.obj("App::Link", here, LinkedObject=(other, "Face1"), ElementCount=0)
+        here.Objects = [view, link]
+        found = docs.references(here)
+        self.assertEqual(sorted((r.path, r.kind) for r in found), sorted([("/w/b.FCStd", "view"), ("/w/b.FCStd", "link")]))
+
+    def test_group_with_tuples_and_junk_is_walked(self):
+        here = types.SimpleNamespace(Name="A", FileName="/w/a.FCStd")
+        child = self.obj("Part::Box", here, Label="Box", Name="Box")
+        got = docs._as_objects([child, (child, ["Face1"]), "junk", None])
+        self.assertEqual(got, [child, child])
+
+
 if __name__ == "__main__":
     unittest.main()

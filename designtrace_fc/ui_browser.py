@@ -26,7 +26,8 @@ def _guarded(method):
             return method(self)
         except Exception as exc:
             errors.log_unexpected(exc)
-            self.say(errors.describe(exc), error=True)
+            if not getattr(self, "_quiet", False):   # the timed refresh stays silent
+                self.say(errors.describe(exc), error=True)
             return None
     return wrapper
 
@@ -39,6 +40,10 @@ class BrowserPanel(QtWidgets.QWidget):
         self._page = 0
         self._query = ""
         self._warn_brush = QtGui.QBrush(QtGui.QColor("#c26a00"))
+        self._quiet = False   # set during the timed refresh: a failure leaves the screen alone instead of showing an error
+        self._timer = QtCore.QTimer(self)
+        self._timer.timeout.connect(self.auto_refresh)
+        self.apply_refresh_interval()
 
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText("Search designs (DSN, name, customer, part number)")
@@ -121,6 +126,8 @@ class BrowserPanel(QtWidgets.QWidget):
     def _client(self) -> api.Client | None:
         key = self.settings.get_api_key()
         if not self.settings.url or not key:
+            if self._quiet:
+                return None
             self.say("Not connected. Open Settings to add the server address and your API key.", error=True)
             return None
         try:
@@ -138,7 +145,8 @@ class BrowserPanel(QtWidgets.QWidget):
         try:
             return ui_worker.run(functools.partial(func, *args, **kwargs))
         except api.ApiError as exc:
-            self.say(str(exc), error=True)
+            if not self._quiet:
+                self.say(str(exc), error=True)
             return None
 
     def _design_item(self, d: model.DesignSummary) -> QtWidgets.QTreeWidgetItem:
@@ -155,35 +163,115 @@ class BrowserPanel(QtWidgets.QWidget):
         from .ui_settings import SettingsDialog
 
         if SettingsDialog(self.settings, self).exec():
+            self.apply_refresh_interval()
             self.refresh()
+
+    def apply_refresh_interval(self) -> None:
+        """(Re)start the timer from the setting; 0 stops it."""
+        minutes = self.settings.refresh_minutes
+        if minutes:
+            self._timer.start(minutes * 60 * 1000)
+        else:
+            self._timer.stop()
+
+    def auto_refresh(self) -> None:
+        """The timer's tick: reload quietly, keeping the selection. Skipped while the panel is hidden, not set up, a call to the server
+        is in progress (its event loop lets timers fire) or a dialog is open."""
+        if not self.isVisible() or not self.settings.url or ui_worker.is_running() or QtWidgets.QApplication.activeModalWidget() is not None:
+            return
+        self._quiet = True
+        try:
+            self.refresh_keep()
+        finally:
+            self._quiet = False
 
     @_guarded
     def refresh(self) -> None:
         self.reload_designs()
 
+    def refresh_keep(self, select_design_id: int | None = None) -> None:
+        """Reload the design list after something changed on the server (a design or document was created, a push went through),
+        keeping the open design and the selected component. `select_design_id` opens that design instead, e.g. one just created.
+        Takes an argument, so it is guarded here (`_guarded` is for slots that take only self)."""
+        try:
+            self._refresh_keep(select_design_id)
+        except Exception as exc:
+            errors.log_unexpected(exc)
+            if not self._quiet:
+                self.say(errors.describe(exc), error=True)
+
+    def _refresh_keep(self, select_design_id: int | None) -> None:
+        items = self.design_tree.selectedItems()
+        if select_design_id is not None:
+            design_id = select_design_id
+        elif items:
+            design_id = int(items[0].data(0, ITEM_DATA))
+        else:
+            design_id = self._overview.id if self._overview is not None else None   # an open design that is not on the list's first page
+        keep = self._selection()
+        self.reload_designs()
+        if design_id is None:
+            return
+        found = next((self.design_tree.topLevelItem(i) for i in range(self.design_tree.topLevelItemCount())
+                      if int(self.design_tree.topLevelItem(i).data(0, ITEM_DATA)) == design_id), None)
+        if found is not None:
+            self.design_tree.setCurrentItem(found)   # shows its overview
+        else:                                        # not on the first page of the list: show it anyway
+            client = self._client()
+            raw = self._call(client.staff_design_overview, design_id) if client else None
+            if raw is not None:
+                self.show_overview(model.DesignOverview.parse(raw))
+        if keep and self._overview is not None:
+            self._select_component(keep[0], keep[1])
+
+    def _select_component(self, component_id: int, revision_id: int | None = None) -> None:
+        """Select the component's row, or its revision's row when that one is given and still listed."""
+        found = None
+        it = QtWidgets.QTreeWidgetItemIterator(self.component_tree)
+        while it.value():
+            item = it.value()
+            kind = item.data(0, ITEM_KIND)
+            if kind == "component" and int(item.data(0, ITEM_DATA)) == component_id and found is None:
+                found = item
+            elif revision_id is not None and kind == "revision" and int(item.data(0, ITEM_DATA)) == revision_id \
+                    and int(item.data(0, ITEM_COMPONENT)) == component_id:
+                found = item
+                break
+            it += 1
+        if found is not None:
+            self.component_tree.setCurrentItem(found)
+
     @_guarded
     def reload_designs(self) -> None:
-        self._query = self.search.text().strip()
+        if not self._quiet:   # the timed refresh keeps the search that was submitted, not text still being typed
+            self._query = self.search.text().strip()
+        first = None
+        if self._quiet:   # timed refresh: fetch before clearing, so a server that is down leaves the list as it was
+            client = self._client()
+            first = self._call(client.staff_designs, self._query, 0, PAGE_SIZE, sort="updated") if client else None
+            if first is None:
+                return
         self._page = 0
         self._designs = []
         self.design_tree.clear()
         self.component_tree.clear()
         self._overview = None
         self.more_button.hide()
-        self._load_page()
+        self._load_page(first)
 
     @_guarded
     def load_more(self) -> None:
         self._page += 1
         self._load_page()
 
-    def _load_page(self) -> None:
-        client = self._client()
-        if client is None:
-            return
-        raw = self._call(client.staff_designs, self._query, self._page, PAGE_SIZE, sort="updated")  # most recently changed first
+    def _load_page(self, raw: dict | None = None) -> None:
         if raw is None:
-            return
+            client = self._client()
+            if client is None:
+                return
+            raw = self._call(client.staff_designs, self._query, self._page, PAGE_SIZE, sort="updated")  # most recently changed first
+            if raw is None:
+                return
         page = model.DesignPage.parse(raw)
         self._designs += page.items
         for d in page.items:
@@ -294,13 +382,7 @@ class BrowserPanel(QtWidgets.QWidget):
         keep = self._selection()
         self.design_selected()
         if keep and self._overview is not None:
-            it = QtWidgets.QTreeWidgetItemIterator(self.component_tree)
-            while it.value():
-                item = it.value()
-                if item.data(0, ITEM_KIND) == "component" and int(item.data(0, ITEM_DATA)) == keep[0]:
-                    self.component_tree.setCurrentItem(item)
-                    break
-                it += 1
+            self._select_component(keep[0], keep[1])
 
     def _confirm(self, title: str, text: str) -> bool:
         button = QtWidgets.QMessageBox.question(self, title, text, QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,

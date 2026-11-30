@@ -106,3 +106,26 @@ class ExportFormatsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RefreshMinutesTest(unittest.TestCase):
+    def test_default_is_30(self):
+        self.assertEqual(make().refresh_minutes, 30)
+
+    def test_each_choice_and_never_round_trip(self):
+        s = make()
+        for value in (15, 30, 60, 120, 0):
+            s.refresh_minutes = value
+            self.assertEqual(s.refresh_minutes, value)
+
+    def test_other_values_refused(self):
+        s = make()
+        with self.assertRaises(ValueError):
+            s.refresh_minutes = 5
+
+    def test_stored_junk_falls_back_to_default(self):
+        s = make()
+        s.store.set_string("RefreshMinutes", "7")
+        self.assertEqual(s.refresh_minutes, 30)
+        s.store.set_string("RefreshMinutes", "soon")
+        self.assertEqual(s.refresh_minutes, 30)

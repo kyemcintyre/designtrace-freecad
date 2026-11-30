@@ -204,6 +204,30 @@ class Settings:
         value = value.strip()
         self.store.set_string("WorkFolder", os.path.abspath(os.path.expanduser(value)) if value else "")
 
+    # -- browser auto-refresh ----------------------------------------------------------------
+
+    REFRESH_CHOICES = (15, 30, 60, 120)   # minutes
+    REFRESH_DEFAULT = 30
+
+    @property
+    def refresh_minutes(self) -> int:
+        """How often the browser checks the server for changes, in minutes (15, 30, 60 or 120); 0 = never."""
+        raw = self.store.get_string("RefreshMinutes", "")
+        if raw == "0":
+            return 0
+        try:
+            value = int(raw)
+        except ValueError:
+            return self.REFRESH_DEFAULT
+        return value if value in self.REFRESH_CHOICES else self.REFRESH_DEFAULT
+
+    @refresh_minutes.setter
+    def refresh_minutes(self, value: int) -> None:
+        value = int(value)
+        if value != 0 and value not in self.REFRESH_CHOICES:
+            raise ValueError(f"The refresh interval must be 0 (off) or one of {', '.join(map(str, self.REFRESH_CHOICES))} minutes.")
+        self.store.set_string("RefreshMinutes", str(value))
+
     # -- presentation exports ----------------------------------------------------------------
 
     @property

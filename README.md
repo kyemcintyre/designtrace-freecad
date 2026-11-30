@@ -109,6 +109,8 @@ timer survives a FreeCAD restart, and stays running if the server refuses the en
 
 ## Settings and the API key
 
+The browser checks the server for changes on its own every 30 minutes (Settings: never, 15, 30, 60 or 120 minutes). It keeps your selection, skips the check while the panel is hidden or a dialog is open, and leaves the list as it was if the server cannot be reached.
+
 **DesignTrace → Settings...** takes the server address and your own Dolibarr API key, and
 **Test connection** checks the server, the key and the DesignTrace rights step by step.
 
