@@ -117,9 +117,8 @@ class AddDocumentCommand:
         if b is None:
             return
         _message(f"{b.component_ref} created in {b.design_ref}; document saved in the work folder")
-        refresh_browser(b.design_id)   # the new component is on the server already, whatever happens to the push
-        if ui_create.push_document(_settings(), main):
-            refresh_browser(b.design_id)
+        ui_create.push_document(_settings(), main)
+        refresh_browser(b.design_id)   # once, after the push: the new component is on the server whether or not the push went through
 
 
 class PushCommand:
@@ -136,11 +135,11 @@ class PushCommand:
     def Activated(self):
         from . import ui_create
 
+        pushed = docs.read_binding(FreeCAD.ActiveDocument) if FreeCAD.ActiveDocument is not None else None   # before the push: the design of the document being pushed
         results = ui_create.push_document(_settings(), FreeCADGui.getMainWindow())
         if results:
             _message("pushed " + ", ".join(f"{r.component_ref} -> {r.revision_ref}" for r in results))
-            b = docs.read_binding(FreeCAD.ActiveDocument) if FreeCAD.ActiveDocument is not None else None
-            refresh_browser(b.design_id if b is not None else None)
+            refresh_browser(pushed.design_id if pushed is not None else None)
 
 
 class LinksCommand:
