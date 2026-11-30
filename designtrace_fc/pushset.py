@@ -104,6 +104,30 @@ class SetResult:
 
 def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Manifest, overviews: Overviews,
              get_refs: Callable[[Path], list[links.Reference] | None]) -> PushSet:
+    return plan_many([(root_path, root)], manifest, overviews, get_refs)
+
+
+def changed_entries(overview: model.DesignOverview, manifest: sync.Manifest) -> list[tuple[Path, model.ComponentInfo]]:
+    """The components of this design whose local file differs from what was last pulled or pushed, in tree order (path, component)."""
+    out = []
+    seen: set[int] = set()
+    for _depth, comp, _link in overview.walk():
+        if comp.id in seen or comp.external:
+            continue
+        seen.add(comp.id)
+        entry = next((e for e in manifest.entries.values() if e.component_id == comp.id), None)
+        if entry is None:
+            continue
+        path = manifest.workdir / entry.path
+        if path.is_file() and sync.file_sha256(path) != entry.sha256:
+            out.append((path, comp))
+    return out
+
+
+def plan_many(roots: list[tuple[str | Path, model.ComponentInfo]], manifest: sync.Manifest, overviews: Overviews,
+              get_refs: Callable[[Path], list[links.Reference] | None]) -> PushSet:
+    """One set for several roots (everything changed in a design): each root and the changed files below it, children before parents,
+    every component once."""
     result = PushSet()
     done: set[int] = set()
 
@@ -147,7 +171,8 @@ def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Ma
         done.add(comp.id)
         result.items.append(item)
 
-    visit(Path(root_path), root, ())
+    for root_path, root in roots:
+        visit(Path(root_path), root, ())
     return result
 
 

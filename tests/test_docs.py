@@ -237,3 +237,12 @@ class PreparePdfTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InsertLinkTest(unittest.TestCase):
+    def test_pick_root_skips_the_origin_and_drawings(self):
+        o = lambda t, n="x": types.SimpleNamespace(TypeId=t, Label=n)
+        self.assertIsNone(docs.pick_root([]))
+        self.assertIsNone(docs.pick_root([o("App::Origin"), o("TechDraw::DrawPage")]))
+        body = o("PartDesign::Body", "Body")
+        self.assertIs(docs.pick_root([o("App::Origin"), body, o("Part::Box")]), body)

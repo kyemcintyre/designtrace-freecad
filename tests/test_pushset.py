@@ -96,6 +96,14 @@ class PushSetTest(unittest.TestCase):
         self.assertEqual([(r.component_ref, r.created_revision, r.pushed_file, r.links_synced) for r in results],
                          [("PRT-0001", True, True, None), ("ASM-0001", False, True, 1)])
 
+    def test_plan_many_lists_each_component_once_children_first(self):
+        self.build()
+        pset = pushset.plan_many([(self.asm, self.root), (self.part, self.ovs.component("DSN-0001", 11))], self.m, self.ovs,
+                                 lambda p: self.refs(Path(p)))
+        self.assertEqual([i.component.ref for i in pset.items], ["PRT-0001", "ASM-0001"])
+        solo = pushset.plan_many([(self.part, self.ovs.component("DSN-0001", 11))], self.m, self.ovs, lambda p: [])
+        self.assertEqual([i.component.ref for i in solo.items], ["PRT-0001"])
+
     def test_details_and_eco_go_on_the_revisions_the_push_creates(self):
         self.build()
         pushset.execute_set(self.plan(), self.client, self.m, "notes", 4, details={"material": "PETG"})

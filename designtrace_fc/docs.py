@@ -132,6 +132,33 @@ def references(doc):
     return refs
 
 
+def pick_root(objects):
+    """The object of a document an assembly should link to: the first top-level object that is not FreeCAD's origin (a Body, a
+    shape or a group). None when there is nothing to link."""
+    candidates = [o for o in objects if not str(getattr(o, "TypeId", "")).startswith(("App::Origin", "App::Line", "App::Plane", "App::Placement"))
+                  and not str(getattr(o, "TypeId", "")).startswith("TechDraw::")]
+    return candidates[0] if candidates else None
+
+
+def insert_link(doc, path: str | Path) -> str:
+    """Add an App::Link to the file at `path` (opened if it is not) to `doc`; returns the link's name.
+    Raises ValueError when `doc` already links to that file or the file has nothing to link to."""
+    app = _app()
+    if doc.FileName and Path(path).resolve() == Path(doc.FileName).resolve():
+        raise ValueError("A document cannot be inserted into itself.")
+    if any(r.path and Path(r.path).resolve() == Path(path).resolve() for r in references(doc)):
+        raise ValueError(f"{doc.Label} already links to {Path(path).name}.")
+    other = loaded_document(path) or app.openDocument(str(path))
+    target = pick_root(other.RootObjects)
+    if target is None:
+        raise ValueError(f"{Path(path).name} has nothing to link to.")
+    link = doc.addObject("App::Link", target.Label)
+    link.setLink(target)
+    link.Label = target.Label
+    doc.recompute()
+    return link.Name
+
+
 def loaded_document(path: str | Path):
     """The open document that is this file, or None."""
     want = Path(path).resolve()

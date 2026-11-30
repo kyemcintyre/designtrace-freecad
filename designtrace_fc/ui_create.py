@@ -266,12 +266,12 @@ VISIBILITY_CHOICES = [("", "Server default"), ("hidden", "Hidden"), ("now", "Vis
 class PushDialog(QtWidgets.QDialog):
     def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None, split: bool = False,
                  pages: dict[str, list[tuple[str, str]]] | None = None, upload_only: bool = False,
-                 ecos: list[dict] | None = None, visibility: str = ""):
+                 ecos: list[dict] | None = None, visibility: str = "", title: str = ""):
         """`pages` maps a drawing document's path to its TechDraw pages as (name, label) in tree order: they are listed under the PDF
         box to choose and reorder, for each document with more than one."""
         super().__init__(parent)
         root = pset.items[-1].component
-        self.setWindowTitle(f"{'Upload files for' if upload_only else 'Push'} {root.ref}")
+        self.setWindowTitle(title or f"{'Upload files for' if upload_only else 'Push'} {root.ref}")
         summary = QtWidgets.QPlainTextEdit(describe_uploads(pset) if upload_only else describe_set(pset))
         summary.setReadOnly(True)
         self.notes = QtWidgets.QPlainTextEdit()
@@ -479,6 +479,37 @@ def _export_off_gui(source, fmt, outdir, split=None, pages=None):
     return [target for target, _ in jobs]
 
 
+def _run_push(settings: config.Settings, parent, client, manifest, pset: pushset.PushSet, ecos: list[dict],
+              title: str = "") -> list[pushset.SetResult] | None:
+    """Ask what to push (notes, details, formats, visibility), push the set and report."""
+    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset),
+                     ecos=ecos, visibility=settings.file_visibility, title=title)
+    if not dlg.exec():
+        return None
+    formats = dlg.chosen_formats()
+    pages = dlg.chosen_pages()
+    split = dlg.chosen_split()
+    if dlg.format_boxes:
+        settings.export_formats = formats
+    if dlg.split_box is not None:
+        settings.split_exports = split
+    if dlg.visibility_box is not None:
+        settings.file_visibility = dlg.chosen_visibility()
+    results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(), dlg.chosen_eco(),
+                       formats=formats, exporter=functools.partial(_export_off_gui, split=split, pages=pages),
+                       details=dlg.revision_details(), visibility=dlg.chosen_visibility())
+    if results is not None:
+        lines = []
+        for r in results:
+            line = f"{r.component_ref} -> {r.revision_ref}" + (f" ({r.links_synced} links)" if r.links_synced is not None else "")
+            if r.exported:
+                line += ", uploaded " + ", ".join(Path(n).suffix.lstrip(".").upper() for n in r.exported)
+            lines.append(line)
+            lines += [f"    {err}" for err in r.export_errors]
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "Pushed:\n" + "\n".join(lines))
+    return results
+
+
 @guarded
 def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | None:
     """Save the open document (and the open documents it links to), then push it with the changed files it links to."""
@@ -527,29 +558,68 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
         return None
     if not pset.ready:
         return _upload_only(settings, parent, client, pset, b)
-    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset),
-                     ecos=ecos, visibility=settings.file_visibility)
-    if not dlg.exec():
+    return _run_push(settings, parent, client, manifest, pset, ecos)
+
+
+@guarded
+def push_design(settings: config.Settings, parent, design_id: int) -> list[pushset.SetResult] | None:
+    """Push everything in a design whose local file changed: saves the open documents involved, then one Push dialog for the lot."""
+    client = make_client(settings, parent)
+    if client is None:
         return None
-    formats = dlg.chosen_formats()
-    pages = dlg.chosen_pages()
-    split = dlg.chosen_split()
-    if dlg.format_boxes:
-        settings.export_formats = formats
-    if dlg.split_box is not None:
-        settings.split_exports = split
-    if dlg.visibility_box is not None:
-        settings.file_visibility = dlg.chosen_visibility()
-    results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(), dlg.chosen_eco(),
-                       formats=formats, exporter=functools.partial(_export_off_gui, split=split, pages=pages),
-                       details=dlg.revision_details(), visibility=dlg.chosen_visibility())
-    if results is not None:
-        lines = []
-        for r in results:
-            line = f"{r.component_ref} -> {r.revision_ref}" + (f" ({r.links_synced} links)" if r.links_synced is not None else "")
-            if r.exported:
-                line += ", uploaded " + ", ".join(Path(n).suffix.lstrip(".").upper() for n in r.exported)
-            lines.append(line)
-            lines += [f"    {err}" for err in r.export_errors]
-        QtWidgets.QMessageBox.information(parent, "DesignTrace", "Pushed:\n" + "\n".join(lines))
-    return results
+    try:
+        manifest = sync.Manifest.load(settings.work_folder, client.base_url)
+    except (sync.SyncError, OSError) as exc:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
+        return None
+    raw = run_call(parent, client.staff_design_overview, design_id)
+    if raw is None:
+        return None
+    overview = model.DesignOverview.parse(raw)
+    # Open documents with unsaved edits are saved first, so the file on disk is what gets pushed
+    saved_docs = []
+    try:
+        for entry in manifest.entries.values():
+            if entry.design_ref != overview.ref:
+                continue
+            doc = docs.loaded_document(manifest.workdir / entry.path)
+            if doc is not None:
+                docs.save(doc)
+                saved_docs.append(doc)
+        for doc in saved_docs:
+            docs.save_linked_changes(doc)
+    except (ValueError, RuntimeError, OSError) as exc:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", str(exc))
+        return None
+    changed = pushset.changed_entries(overview, manifest)
+    if not changed:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing changed in {overview.ref} since it was last pulled or pushed.")
+        return None
+    refs_by_path: dict[str, list] = {}
+    for doc in saved_docs:
+        refs_by_path.update(docs.reference_map(doc))   # read here: FreeCAD documents are not touched from the worker thread
+
+    def build():
+        overviews = pushset.Overviews(client)
+        roots = []
+        for path, comp in changed:
+            fresh = overviews.by_id(design_id).components.get(comp.id)
+            if fresh is not None:
+                roots.append((path, fresh))
+        try:
+            ecos = client.staff_open_ecos()
+        except Exception:  # the ECO list is a convenience
+            ecos = []
+        return pushset.plan_many(roots, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p))), ecos
+
+    built = run_call(parent, build)
+    if built is None:
+        return None
+    pset, ecos = built
+    if pset.problems:
+        QtWidgets.QMessageBox.warning(parent, "DesignTrace", "Cannot push yet:\n\n" + "\n".join(pset.problems))
+        return None
+    if not pset.ready:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push in {overview.ref}: the changed files are already on the server.")
+        return None
+    return _run_push(settings, parent, client, manifest, pset, ecos, f"Push changes in {overview.ref}")
