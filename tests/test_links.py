@@ -67,6 +67,88 @@ class LinksTest(unittest.TestCase):
         self.assertEqual(d.lines({13: "PRT-0013"}), ["+ uses ASM-0002 B x1", "~ uses PRT-0001 A x1", "- uses PRT-0013"])
         self.assertFalse(links.diff(wanted, [L(1, 110, 11, "uses", 2.0), L(2, 120, 12, "uses", 1.0)]).same)
 
+    def test_preview_shows_every_link_against_the_server(self):
+        L = model.LinkInfo
+        refs = [R(self.p("PRT-0001-a.FCStd")), R(self.p("ASM-0002-sub.FCStd")), R(self.p("ASM-0002-sub.FCStd")), R(self.p("Lib-Magnet.FCStd"))]
+        server = [L(1, 105, 11, "uses", 1.0), L(3, 130, 13, "uses", 2.0)]
+        rows = links.preview(self.parent("assembly"), refs, self.m, server, {13: "PRT-0013"})
+        self.assertEqual([(r.state, r.name) for r in rows],
+                         [("unknown", "Lib-Magnet.FCStd"), ("new", "ASM-0002"), ("changed", "PRT-0001"), ("removed", "PRT-0013")])
+        by = {r.name: r for r in rows}
+        self.assertEqual(by["ASM-0002"].detail, "uses ASM-0002 B x2")      # two App::Links of the same file add up
+        self.assertEqual(by["PRT-0001"].note, "pins another revision")
+        self.assertIn("pull it", by["Lib-Magnet.FCStd"].note)
+
+    def test_preview_tells_a_library_file_from_one_not_added_yet(self):
+        rows = links.preview(self.parent("assembly"), [R("/somewhere/else/Magnet.FCStd"), R(self.p("New.FCStd"))], self.m, [])
+        notes = {r.name: r.note for r in rows}
+        self.assertIn("outside your work folder", notes["Magnet.FCStd"])
+        self.assertIn("add it, or pull it", notes["New.FCStd"])
+
+    def test_preview_flags_a_child_changed_since_it_was_pulled(self):
+        L = model.LinkInfo
+        child = self.work / "DSN-0001" / "PRT-0001-a.FCStd"
+        child.parent.mkdir(parents=True)
+        child.write_bytes(b"edited here")           # the manifest holds a different hash
+        rows = links.preview(self.parent("assembly"), [R(str(child))], self.m, [L(1, 110, 11, "uses", 1.0)])
+        self.assertEqual(rows[0].state, "changed")  # the link matches the server, but a push would re-pin it
+        self.assertIn("changed here since A", rows[0].note)
+        self.m.entries["DSN-0001/PRT-0001-a.FCStd"].sha256 = sync.file_sha256(child)
+        self.assertEqual(links.preview(self.parent("assembly"), [R(str(child))], self.m, [L(1, 110, 11, "uses", 1.0)])[0].state, "same")
+
+    def test_preview_of_a_matching_document_is_all_same(self):
+        L = model.LinkInfo
+        refs = [R(self.p("PRT-0001-a.FCStd"))]
+        rows = links.preview(self.parent("assembly"), refs, self.m, [L(1, 110, 11, "uses", 1.0)])
+        self.assertEqual([(r.state, r.note) for r in rows], [("same", "")])
+
+    def test_preview_says_what_changed_in_a_link(self):
+        L = model.LinkInfo
+        refs = [R(self.p("PRT-0001-a.FCStd"), links.LINK, 3)]
+        rows = links.preview(self.parent("assembly"), refs, self.m, [L(1, 110, 11, "references", None)])
+        self.assertEqual(rows[0].state, "changed")
+        self.assertIn("was references", rows[0].note)
+        self.assertIn("quantity was 0", rows[0].note)
+
+    def test_preview_with_no_links_on_either_side_is_empty(self):
+        self.assertEqual(links.preview(self.parent("assembly"), [], self.m, []), [])
+
+
+class ComparedWithTest(unittest.TestCase):
+    def component(self, *statuses):
+        from tests.test_sync import comp, rev
+
+        revs = [rev(100 + i, "ABC"[i], [], [], status=st, current=(st == 2 and i == max(j for j, x in enumerate(statuses) if x == 2)))
+                for i, st in enumerate(statuses)]
+        c = comp(1, "ASM-0001", "assembly", revs)
+        c["current_revision"] = next((r["id"] for r in reversed(revs) if r["is_current"]), None)
+        return model.ComponentInfo.parse(c)
+
+    def test_a_draft_is_what_a_push_updates(self):
+        rev, text = links.compared_with(self.component(2, 0))
+        self.assertEqual((rev.rev, text), ("B", "its draft X-B"))
+
+    def test_without_a_draft_it_is_the_latest_release(self):
+        rev, text = links.compared_with(self.component(2))
+        self.assertEqual(rev.rev, "A")
+        self.assertIn("a push would make a new draft", text)
+
+    def test_a_revision_in_review_blocks_the_push_and_says_so(self):
+        rev, text = links.compared_with(self.component(2, 1))
+        self.assertEqual(rev.rev, "A")
+        self.assertIn("is In review", text)
+        self.assertIn("blocked", text)
+        self.assertNotIn("new draft", text)
+
+    def test_first_revision_in_review_has_nothing_to_compare_with(self):
+        rev, text = links.compared_with(self.component(1))
+        self.assertIsNone(rev)
+        self.assertIn("blocked", text)
+
+    def test_no_revision_at_all(self):
+        rev, text = links.compared_with(self.component())
+        self.assertEqual((rev, text), (None, "nothing yet (it has no revision)"))
+
 
 if __name__ == "__main__":
     unittest.main()
