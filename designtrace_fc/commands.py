@@ -60,7 +60,10 @@ class SettingsCommand:
     def Activated(self):
         from .ui_settings import SettingsDialog
 
-        SettingsDialog(parent=FreeCADGui.getMainWindow()).exec()
+        if SettingsDialog(parent=FreeCADGui.getMainWindow()).exec():
+            dock = FreeCADGui.getMainWindow().findChild(QtWidgets.QDockWidget, _DOCK_NAME)
+            if dock is not None:
+                dock.widget().apply_refresh_interval()   # a new refresh interval takes effect now
 
 
 def _settings() -> config.Settings:

@@ -10,6 +10,11 @@ from PySide import QtCore, QtWidgets  # FreeCAD's PySide shim
 from . import worker
 
 _dialog: QtWidgets.QProgressDialog | None = None
+_running = 0   # calls in progress: run() spins a nested event loop, in which timers (the browser's refresh) still fire
+
+
+def is_running() -> bool:
+    return _running > 0
 
 
 def set_label(text: str) -> None:
@@ -25,6 +30,15 @@ def _set_label(text: str) -> None:
 def run(func: Callable[[], Any], label: str = "") -> Any:
     """Call func() on a worker thread and return its result, or raise what it raised. User input is ignored meanwhile.
     A non-empty label shows a small wait dialog when the call takes longer than a moment."""
+    global _dialog, _running
+    _running += 1
+    try:
+        return _run(func, label)
+    finally:
+        _running -= 1
+
+
+def _run(func: Callable[[], Any], label: str) -> Any:
     global _dialog
     job = worker.Job(func)
     loop = QtCore.QEventLoop()

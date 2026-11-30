@@ -175,8 +175,9 @@ class BrowserPanel(QtWidgets.QWidget):
             self._timer.stop()
 
     def auto_refresh(self) -> None:
-        """The timer's tick: reload quietly, keeping the selection. Skipped while the panel is hidden, not set up, or a dialog is open."""
-        if not self.isVisible() or not self.settings.url or QtWidgets.QApplication.activeModalWidget() is not None:
+        """The timer's tick: reload quietly, keeping the selection. Skipped while the panel is hidden, not set up, a call to the server
+        is in progress (its event loop lets timers fire) or a dialog is open."""
+        if not self.isVisible() or not self.settings.url or ui_worker.is_running() or QtWidgets.QApplication.activeModalWidget() is not None:
             return
         self._quiet = True
         try:
@@ -221,20 +222,29 @@ class BrowserPanel(QtWidgets.QWidget):
             if raw is not None:
                 self.show_overview(model.DesignOverview.parse(raw))
         if keep and self._overview is not None:
-            self._select_component(keep[0])
+            self._select_component(keep[0], keep[1])
 
-    def _select_component(self, component_id: int) -> None:
+    def _select_component(self, component_id: int, revision_id: int | None = None) -> None:
+        """Select the component's row, or its revision's row when that one is given and still listed."""
+        found = None
         it = QtWidgets.QTreeWidgetItemIterator(self.component_tree)
         while it.value():
             item = it.value()
-            if item.data(0, ITEM_KIND) == "component" and int(item.data(0, ITEM_DATA)) == component_id:
-                self.component_tree.setCurrentItem(item)
-                return
+            kind = item.data(0, ITEM_KIND)
+            if kind == "component" and int(item.data(0, ITEM_DATA)) == component_id and found is None:
+                found = item
+            elif revision_id is not None and kind == "revision" and int(item.data(0, ITEM_DATA)) == revision_id \
+                    and int(item.data(0, ITEM_COMPONENT)) == component_id:
+                found = item
+                break
             it += 1
+        if found is not None:
+            self.component_tree.setCurrentItem(found)
 
     @_guarded
     def reload_designs(self) -> None:
-        self._query = self.search.text().strip()
+        if not self._quiet:   # the timed refresh keeps the search that was submitted, not text still being typed
+            self._query = self.search.text().strip()
         first = None
         if self._quiet:   # timed refresh: fetch before clearing, so a server that is down leaves the list as it was
             client = self._client()
@@ -372,7 +382,7 @@ class BrowserPanel(QtWidgets.QWidget):
         keep = self._selection()
         self.design_selected()
         if keep and self._overview is not None:
-            self._select_component(keep[0])
+            self._select_component(keep[0], keep[1])
 
     def _confirm(self, title: str, text: str) -> bool:
         button = QtWidgets.QMessageBox.question(self, title, text, QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
