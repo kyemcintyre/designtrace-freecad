@@ -28,9 +28,15 @@ def presentation_files(revision: model.RevisionInfo | None) -> list[model.FileIn
     return [f for f in (revision.files if revision else []) if f.role == PRESENTATION]
 
 
+_WINDOWS_DEVICES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
 def safe_name(filename: str) -> str:
-    """The server's name as a plain file name: no folders, nothing a file system refuses."""
+    """The server's name as a plain file name: no folders, nothing a file system refuses, and no Windows device name
+    (CON.step would be written to the console)."""
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(str(filename).replace("\\", "/")).name).strip(" .")
+    if name.split(".")[0].upper() in _WINDOWS_DEVICES:
+        name = "_" + name
     return name or "file"
 
 
@@ -80,8 +86,12 @@ def download_files(client, files: list[model.FileInfo], folder: str | Path,
                    progress: Callable[[int, int, str], None] | None = None) -> DownloadResult:
     """Download each file into `folder` (checked against the server's SHA-256); one failing does not stop the others."""
     folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
     result = DownloadResult()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        result.errors.append((str(folder), f"Cannot create the folder: {exc}"))
+        return result
     for i, file in enumerate(files):
         if progress:
             progress(i, len(files), file.filename)

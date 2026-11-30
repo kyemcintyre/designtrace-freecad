@@ -43,6 +43,12 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(downloads.safe_name("a:b*c.step"), "a_b_c.step")
         self.assertEqual(downloads.safe_name("..."), "file")
 
+    def test_windows_device_names_are_not_used(self):
+        for bad, good in (("CON.step", "_CON.step"), ("nul.pdf", "_nul.pdf"), ("Com1", "_Com1"), ("LPT9.stl", "_LPT9.stl")):
+            self.assertEqual(downloads.safe_name(bad), good)
+        self.assertEqual(downloads.safe_name("CONSOLE.step"), "CONSOLE.step")
+        self.assertEqual(downloads.safe_name("PRT-0001-con.step"), "PRT-0001-con.step")
+
 
 class DownloadTest(unittest.TestCase):
     def run_in(self, fn):
@@ -77,6 +83,18 @@ class DownloadTest(unittest.TestCase):
             self.assertEqual([p.name for p in r.saved], ["a.stl"])
             self.assertIn("a.step: 404: gone", r.summary())
         self.run_in(go)
+
+
+class FolderErrorTest(unittest.TestCase):
+    def test_unusable_folder_is_reported_not_raised(self):
+        with tempfile.TemporaryDirectory() as d:
+            blocker = Path(d) / "file.txt"
+            blocker.write_text("x")
+            client = FakeClient()
+            r = downloads.download_files(client, [file(1, "a.step")], blocker / "sub")   # a folder under a file cannot be made
+            self.assertFalse(r.ok)
+            self.assertIn("Cannot create the folder", r.summary())
+            self.assertEqual(client.calls, [])
 
 
 class FolderSettingTest(unittest.TestCase):

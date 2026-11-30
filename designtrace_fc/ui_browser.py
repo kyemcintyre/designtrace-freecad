@@ -390,7 +390,7 @@ class BrowserPanel(QtWidgets.QWidget):
     def update_buttons(self) -> None:
         items = self.component_tree.selectedItems()
         self.pull_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision"))
-        self.open_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision") or bool(self.design_tree.selectedItems()))
+        self.open_button.setEnabled(self._web_target() is not None)
         self.download_button.setEnabled(self._download_target()[1] is not None)
         comp = self._selected_component()
         open_rev = comp.open_revision if comp else None
