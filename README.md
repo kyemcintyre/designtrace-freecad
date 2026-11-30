@@ -113,6 +113,8 @@ Visibility to customers is set in DesignTrace as for any file. STEP, STL and 3MF
 minutes) and a note are logged on the component's project through DesignTrace, so they roll up to the design. The
 timer survives a FreeCAD restart, and stays running if the server refuses the entry, so nothing is lost. You need the project-time right in DesignTrace.
 
+In the browser, **Open in Dolibarr** (button, or right-click a design, component or revision) opens its page in your web browser, and **Download presentation files...** saves the STEP, STL, 3MF and PDF files of the selected revision (the open or current one when you select the component) to a folder you choose. A file already in that folder with the same content is skipped, and a different file with the same name is never overwritten. The Dolibarr pages are assumed to be at `<server>/custom/designtrace/`.
+
 ## Settings and the API key
 
 The browser checks the server for changes on its own every 30 minutes (Settings: never, 15, 30, 60 or 120 minutes). It keeps your selection, skips the check while the panel is hidden or a dialog is open, and leaves the list as it was if the server cannot be reached.

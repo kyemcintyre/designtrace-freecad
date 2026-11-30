@@ -204,6 +204,15 @@ class Settings:
         value = value.strip()
         self.store.set_string("WorkFolder", os.path.abspath(os.path.expanduser(value)) if value else "")
 
+    @property
+    def download_folder(self) -> str:
+        """Where the browser's "Download presentation files" last saved (default: the Downloads folder)."""
+        return self.store.get_string("DownloadFolder", "") or os.path.join(os.path.expanduser("~"), "Downloads")
+
+    @download_folder.setter
+    def download_folder(self, value: str) -> None:
+        self.store.set_string("DownloadFolder", os.path.abspath(os.path.expanduser(value.strip())) if value.strip() else "")
+
     # -- browser auto-refresh ----------------------------------------------------------------
 
     REFRESH_CHOICES = (15, 30, 60, 120)   # minutes

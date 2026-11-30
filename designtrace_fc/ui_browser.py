@@ -12,7 +12,7 @@ import functools
 
 from pathlib import Path
 
-from . import api, config, docs, errors, links, model, status, sync, ui_worker, worker
+from . import api, config, docs, downloads, errors, links, model, status, sync, ui_worker, worker
 
 ITEM_DATA = QtCore.Qt.ItemDataRole.UserRole
 ITEM_KIND = QtCore.Qt.ItemDataRole.UserRole + 1  # "component" or "revision"
@@ -88,6 +88,20 @@ class BrowserPanel(QtWidgets.QWidget):
         bottom_layout.setContentsMargins(0, 0, 0, 0)
         bottom_layout.addWidget(self.component_tree)
         bottom_layout.addWidget(self.pull_button)
+        self.open_button = QtWidgets.QPushButton("Open in Dolibarr")
+        self.open_button.setToolTip("Open the selected revision, component or design in your web browser")
+        self.open_button.clicked.connect(self.open_selected)
+        self.download_button = QtWidgets.QPushButton("Download presentation files...")
+        self.download_button.setToolTip("Save the STEP, STL, 3MF and PDF files of the selected revision to a folder you choose")
+        self.download_button.clicked.connect(self.download_selected)
+        files_row = QtWidgets.QHBoxLayout()
+        for button in (self.open_button, self.download_button):
+            button.setEnabled(False)
+            files_row.addWidget(button)
+        bottom_layout.addLayout(files_row)
+        for tree in (self.design_tree, self.component_tree):
+            tree.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+            tree.customContextMenuRequested.connect(lambda pos, t=tree: self.show_menu(t, pos))
         self.submit_button = QtWidgets.QPushButton("Submit for review")
         self.release_button = QtWidgets.QPushButton("Release...")
         self.compare_button = QtWidgets.QPushButton("Compare")
@@ -376,6 +390,8 @@ class BrowserPanel(QtWidgets.QWidget):
     def update_buttons(self) -> None:
         items = self.component_tree.selectedItems()
         self.pull_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision"))
+        self.open_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision") or bool(self.design_tree.selectedItems()))
+        self.download_button.setEnabled(self._download_target()[1] is not None)
         comp = self._selected_component()
         open_rev = comp.open_revision if comp else None
         self.submit_button.setEnabled(bool(open_rev and open_rev.status == 0 and not comp.external))
@@ -395,6 +411,88 @@ class BrowserPanel(QtWidgets.QWidget):
         if picked and picked[1] is not None:
             return next((r for r in comp.revisions if r.id == picked[1]), None)
         return comp.open_revision or comp.revisions[-1]
+
+    # -- open in Dolibarr, download presentation files ---------------------------------------
+
+    def _download_target(self) -> tuple[model.ComponentInfo | None, model.RevisionInfo | None]:
+        """The component and revision whose files to download: the selected revision, or the component's default one."""
+        comp = self._selected_component()
+        picked = self._selection()
+        if comp is None or picked is None:
+            return None, None
+        return comp, (comp.revision(picked[1]) if picked[1] else comp.default_revision())
+
+    def _web_target(self, tree=None) -> tuple[str, int] | None:
+        """(kind, id) of what to open: the clicked tree's selection (components tree first)."""
+        if tree is not self.design_tree:
+            picked = self._selection()
+            if picked is not None:
+                return ("revision", picked[1]) if picked[1] else ("component", picked[0])
+        items = self.design_tree.selectedItems()
+        if tree is not self.component_tree and items:
+            return "design", int(items[0].data(0, ITEM_DATA))
+        return None
+
+    def show_menu(self, tree, pos) -> None:
+        item = tree.itemAt(pos)
+        if item is None:
+            return
+        tree.setCurrentItem(item)
+        menu = QtWidgets.QMenu(self)
+        target = self._web_target(tree)
+        if target is not None:
+            open_action = menu.addAction(f"Open {target[0]} in Dolibarr")
+            open_action.triggered.connect(lambda: self.open_selected(tree))
+        if tree is self.component_tree and self.download_button.isEnabled():
+            menu.addAction("Download presentation files...").triggered.connect(self.download_selected)
+        if not menu.isEmpty():
+            menu.exec(tree.viewport().mapToGlobal(pos))
+
+    def open_selected(self, tree=None) -> None:
+        try:
+            if not self.settings.url:
+                self.say("Not connected. Open Settings to add the server address.", error=True)
+                return
+            target = self._web_target(tree if isinstance(tree, QtWidgets.QTreeWidget) else None)
+            if target is None:
+                return
+            url = downloads.dolibarr_url(api.normalise_url(self.settings.url), *target)
+            if not QtGui.QDesktopServices.openUrl(QtCore.QUrl(url)):
+                self.say(f"Could not open your web browser. The address is {url}", error=True)
+        except Exception as exc:
+            errors.log_unexpected(exc)
+            self.say(errors.describe(exc), error=True)
+
+    @_guarded
+    def download_selected(self) -> None:
+        comp, rev = self._download_target()
+        client = self._client()
+        if comp is None or rev is None or client is None:
+            return
+        files = downloads.presentation_files(rev)
+        if not files:
+            self.say(f"{rev.ref} has no presentation files (STEP, STL, 3MF, PDF).", error=True)
+            return
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, f"Save {len(files)} file(s) of {rev.ref} to", self.settings.download_folder)
+        if not folder:
+            return
+        self.settings.download_folder = folder
+        progress = QtWidgets.QProgressDialog("Downloading...", "", 0, max(1, len(files)), self)
+        progress.setCancelButton(None)
+        progress.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        progress.show()
+
+        def tick(done: int, total: int, name: str) -> None:
+            progress.setMaximum(max(1, total))
+            progress.setValue(done)
+            progress.setLabelText(f"Downloading {name}" if name else "Done")
+
+        try:
+            result = ui_worker.run(lambda: downloads.download_files(
+                client, files, folder, lambda done, total, name: worker.post_gui(tick, done, total, name)))
+        finally:
+            progress.close()
+        self.say(f"{rev.ref} to {folder}\n" + result.summary(), error=not result.ok)
 
     def _selected_component(self) -> model.ComponentInfo | None:
         picked = self._selection()
