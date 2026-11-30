@@ -527,7 +527,8 @@ def _solid_bodies(pset: pushset.PushSet, upload_only: bool = False) -> dict[str,
     Only documents with more than one body are listed. GUI thread."""
     found = {}
     for item in pset.items:
-        if item.component.type in ("part", "assembly") and (item.export_target is not None if upload_only else item.plan.will_push or item.export_target is not None):
+        takes_files = item.export_target is not None if upload_only else (item.plan.will_push or item.export_target is not None)
+        if item.component.type in ("part", "assembly") and takes_files:
             doc = docs.loaded_document(item.path)
             if doc is not None:
                 try:
