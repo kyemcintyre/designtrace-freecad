@@ -82,6 +82,56 @@ class JoinTest(unittest.TestCase):
             pdfmerge.join([b"hello", make_pdf(["B"])])
 
 
+class HardeningTest(unittest.TestCase):
+    def test_stream_data_ending_in_a_newline_is_kept_whole(self):
+        """The declared /Length decides where the data ends, so a data byte that is a newline is not taken for the line break."""
+        data = make_pdf(["A"])
+        marker = b"BT /F1 24 Tf 50 300 Td (A \\(x\\)) Tj ET"
+        raw = data.replace(b"<< /Length " + str(len(marker)).encode() + b" >>\nstream\n" + marker + b"\nendstream",
+                           b"<< /Length 4 >>\nstream\nabc\nendstream")
+        self.assertNotEqual(raw, data)
+        joined = pdfmerge.join([raw, make_pdf(["B"])])
+        self.assertIn(b"/Length 4", joined)
+        self.assertIn(b"stream\nabc\n\nendstream", joined)       # abc + its newline byte, then the line break we add
+
+    def test_missing_endstream_is_a_merge_error_not_a_value_error(self):
+        broken = make_pdf(["A"]).replace(b"endstream", b"")
+        with self.assertRaises(pdfmerge.MergeError):
+            pdfmerge.join([broken, make_pdf(["B"])])
+
+    def test_encrypted_pdf_is_refused(self):
+        enc = make_pdf(["A"]).replace(b"/Root 1 0 R", b"/Root 1 0 R /Encrypt 9 0 R")
+        with self.assertRaises(pdfmerge.MergeError) as ctx:
+            pdfmerge.join([enc, make_pdf(["B"])])
+        self.assertIn("encrypted", str(ctx.exception))
+
+    def test_any_failure_of_the_builtin_joiner_reaches_the_caller_as_merge_error(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("sys.modules", {"pypdf": None, "PyPDF2": None}), \
+                mock.patch.object(pdfmerge, "join", side_effect=ValueError("boom")):
+            a, b = Path(d) / "a.pdf", Path(d) / "b.pdf"
+            a.write_bytes(make_pdf(["A"]))
+            b.write_bytes(make_pdf(["B"]))
+            with self.assertRaises(pdfmerge.MergeError):
+                pdfmerge.merge([a, b], Path(d) / "out.pdf")
+
+    def test_a_failing_library_falls_back_to_the_builtin_joiner(self):
+        from unittest import mock
+        import types as _types
+
+        class BadWriter:
+            def append(self, *_a):
+                raise RuntimeError("library quirk")
+
+        fake = _types.SimpleNamespace(PdfWriter=BadWriter)
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("sys.modules", {"pypdf": fake, "PyPDF2": None}):
+            a, b, out = Path(d) / "a.pdf", Path(d) / "b.pdf", Path(d) / "out.pdf"
+            a.write_bytes(make_pdf(["A"]))
+            b.write_bytes(make_pdf(["B"]))
+            pdfmerge.merge([a, b], out)
+            self.assertIn(b"/Count 2", out.read_bytes())
+
+
 class MergeFilesTest(unittest.TestCase):
     def test_one_input_is_copied_and_none_refused(self):
         with tempfile.TemporaryDirectory() as d:

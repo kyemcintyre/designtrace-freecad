@@ -32,14 +32,18 @@ def merge(inputs: list[str | Path], output: str | Path) -> None:
         try:
             writer = lib.PdfWriter()
             for path in inputs:
-                writer.append(str(path)) if hasattr(writer, "append") else [writer.add_page(p) for p in lib.PdfReader(str(path)).pages]
+                writer.append(str(path))
             with open(output, "wb") as fh:
                 writer.write(fh)
             return
-        except Exception as exc:   # fall back to the built-in joiner rather than fail on a library quirk
-            last = exc
+        except Exception:   # a library quirk is not the user's problem: the built-in joiner may still manage
             continue
-    output.write_bytes(join([p.read_bytes() for p in inputs]))
+    try:
+        output.write_bytes(join([p.read_bytes() for p in inputs]))
+    except MergeError:
+        raise
+    except Exception as exc:   # a damaged file must not escape as ValueError/IndexError, which the push would not catch
+        raise MergeError(f"A PDF page could not be read ({type(exc).__name__}); install pypdf in FreeCAD's Python to join it") from None
 
 
 # -- built-in joiner ----------------------------------------------------------------------------------------------
@@ -140,6 +144,8 @@ class _Obj:
 def _parse(data: bytes) -> dict[int, _Obj]:
     if data[:5] != b"%PDF-":
         raise MergeError("Not a PDF file")
+    if re.search(rb"/Encrypt\s*(\d+\s+\d+\s+R|<<)", data[-4096:]):
+        raise MergeError("The PDF is encrypted, which the built-in joiner cannot read. Install pypdf in FreeCAD's Python to join it")
     found = list(_OBJ.finditer(data))
     if not found:
         raise MergeError("The PDF has no objects")
@@ -162,17 +168,44 @@ def _parse(data: bytes) -> dict[int, _Obj]:
                 j += 2
             elif data[j:j + 1] in (b"\n", b"\r"):
                 j += 1
-            k = data.index(b"endstream", j)
-            stream = data[j:k]
-            if stream.endswith(b"\r\n"):
-                stream = stream[:-2]
-            elif stream.endswith(b"\n") or stream.endswith(b"\r"):
-                stream = stream[:-1]
+            declared = _declared_length(data, text)
+            if declared is not None and _endstream_follows(data, j + declared):
+                stream, k = data[j:j + declared], data.index(b"endstream", j + declared)   # exactly what the PDF says
+            else:                                                                          # no usable /Length: look for the keyword
+                k = data.index(b"endstream", j)
+                stream = data[j:k]
+                if stream.endswith(b"\r\n"):
+                    stream = stream[:-2]
+                elif stream.endswith(b"\n") or stream.endswith(b"\r"):
+                    stream = stream[:-1]
             end = k + 9
         pos = data.find(b"endobj", end)
         pos = end if pos < 0 else pos + 6
         objs[int(m.group(1))] = _Obj(text, stream)
     return objs
+
+
+def _endstream_follows(data: bytes, at: int) -> bool:
+    """Whether `endstream` comes right after position `at` (allowing the end-of-line the spec puts before it)."""
+    rest = data[at:at + 12].lstrip(b"\r\n")
+    return rest.startswith(b"endstream") and len(data[at:at + 12]) - len(rest) <= 2
+
+
+def _declared_length(data: bytes, dict_text: bytes) -> int | None:
+    """The stream's /Length: a direct number, or the number in the object it points to."""
+    if not dict_text.lstrip().startswith(b"<<"):
+        return None
+    for k, a, b in _dict_items(dict_text):
+        if k != b"/Length":
+            continue
+        value = dict_text[a:b].strip()
+        if value.isdigit():
+            return int(value)
+        m = _REF.fullmatch(value)
+        if m:
+            found = re.search(rb"(?<![0-9])" + m.group(1) + rb"\s+" + m.group(2) + rb"\s+obj\s+(\d+)\s+endobj", data)
+            return int(found.group(1)) if found else None
+    return None
 
 
 def _refs(text: bytes) -> list[int]:
@@ -226,7 +259,16 @@ def _pages_of(objs: dict[int, _Obj], root: int) -> list[tuple[int, dict[bytes, b
 
 
 def join(pdfs: list[bytes]) -> bytes:
-    """One PDF holding every page of every input, in order."""
+    """One PDF holding every page of every input, in order. Raises MergeError for anything it cannot read."""
+    try:
+        return _join(pdfs)
+    except MergeError:
+        raise
+    except (ValueError, IndexError, KeyError, TypeError, RecursionError) as exc:
+        raise MergeError(f"The PDF is damaged or unusual ({type(exc).__name__})") from None
+
+
+def _join(pdfs: list[bytes]) -> bytes:
     numbered: list[tuple[int, bytes]] = []
     next_num = 3                  # 1 = catalog, 2 = page tree
     page_refs: list[int] = []
