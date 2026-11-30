@@ -254,7 +254,7 @@ def describe_set(pset: pushset.PushSet) -> str:
 
 
 class PushDialog(QtWidgets.QDialog):
-    def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None):
+    def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None, split: bool = False):
         super().__init__(parent)
         root = pset.items[-1].component
         self.setWindowTitle(f"Push {root.ref}")
@@ -282,6 +282,11 @@ class PushDialog(QtWidgets.QDialog):
                 row.addWidget(box)
             row.addStretch(1)
             layout.addLayout(row)
+        self.split_box = None
+        if any(f in exports.SOLID_FORMATS for f in shown):
+            self.split_box = QtWidgets.QCheckBox("One file per part (STEP, STL, 3MF: a file for each part of an assembly)")
+            self.split_box.setChecked(split)
+            layout.addWidget(self.split_box)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Push")
         buttons.accepted.connect(self.accept)
@@ -291,6 +296,17 @@ class PushDialog(QtWidgets.QDialog):
 
     def chosen_formats(self) -> list[str]:
         return [f for f, box in self.format_boxes.items() if box.isChecked()]
+
+    def chosen_split(self) -> bool:
+        return self.split_box is not None and self.split_box.isChecked()
+
+
+def _export_off_gui(source, fmt, outdir, split=None):
+    """Reading the document needs the GUI thread; the slow pure-Python part of a 3MF runs here, on the worker."""
+    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split)
+    for _target, finish in jobs:
+        finish()
+    return [target for target, _ in jobs]
 
 
 @guarded
@@ -338,14 +354,17 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
     if not pset.ready:
         QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push: {b.component_ref} and its links are already on the server.")
         return None
-    dlg = PushDialog(pset, parent, settings.export_formats)
+    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports)
     if not dlg.exec():
         return None
     formats = dlg.chosen_formats()
+    split = dlg.chosen_split()
     if dlg.format_boxes:
         settings.export_formats = formats
+    if dlg.split_box is not None:
+        settings.split_exports = split
     results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
-                       formats=formats, exporter=lambda *a: worker.on_gui(docs.export, *a))
+                       formats=formats, exporter=functools.partial(_export_off_gui, split=split))
     if results is not None:
         lines = []
         for r in results:

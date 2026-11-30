@@ -207,6 +207,24 @@ class Settings:
     # -- presentation exports ----------------------------------------------------------------
 
     @property
+    def split_exports(self) -> bool:
+        """Whether STEP, STL and 3MF exports are one file per part (a part may have several) instead of one file."""
+        return self.store.get_bool("SplitExports", False)
+
+    @split_exports.setter
+    def split_exports(self, value: bool) -> None:
+        self.store.set_bool("SplitExports", bool(value))
+
+    @property
+    def include_hardware(self) -> bool:
+        """Whether pushed STEP, STL and 3MF files include parts linked from a file in another folder (magnets, screws...); off by default."""
+        return self.store.get_bool("ThreeMFIncludeHardware", False)
+
+    @include_hardware.setter
+    def include_hardware(self, value: bool) -> None:
+        self.store.set_bool("ThreeMFIncludeHardware", bool(value))
+
+    @property
     def export_formats(self) -> list[str]:
         """Formats uploaded next to the source file on push (step, stl, 3mf, pdf); none by default."""
         from .exports import parse_formats

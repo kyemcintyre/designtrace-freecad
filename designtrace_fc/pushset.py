@@ -176,8 +176,8 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
             with tempfile.TemporaryDirectory(prefix="designtrace-export-") as tmp:
                 for fmt in wanted_formats:
                     try:
-                        written = exporter(item.path, fmt, Path(tmp))
-                        result.exported.append(exports.upload(client, rev_id, written))
+                        for written in exports.as_list(exporter(item.path, fmt, Path(tmp))):
+                            result.exported.append(exports.upload(client, rev_id, written))
                     except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
                         result.export_errors.append(f"{fmt.upper()}: {exc}")
         out.append(result)

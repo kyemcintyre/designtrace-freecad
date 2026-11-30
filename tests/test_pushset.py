@@ -173,6 +173,22 @@ class PushSetTest(unittest.TestCase):
         uploads = [c for c in self.client.calls if c[0] == "upload"]
         self.assertEqual([u[2] for u in uploads], ["PRT-0001-a.FCStd", "PRT-0001-a.step", "ASM-0001-top.FCStd", "ASM-0001-top.step"])
 
+    def test_an_export_may_be_several_files_of_one_component(self):
+        self.build()
+
+        def exporter(source, fmt, outdir):
+            files = []
+            for part in ("base", "lid"):
+                out = exports.export_path(source, fmt, outdir, part)
+                out.write_bytes(f"{fmt} {part}".encode())
+                files.append(out)
+            return files
+
+        results = pushset.execute_set(self.plan(), self.client, self.m, formats=["stl"], exporter=exporter)
+        self.assertEqual(results[0].exported, ["PRT-0001-a-base.stl", "PRT-0001-a-lid.stl"])
+        uploads = [c[2] for c in self.client.calls if c[0] == "upload"]
+        self.assertEqual(uploads.count("PRT-0001-a.FCStd"), 1)   # still one source file
+
     def test_no_exports_for_a_links_only_item_or_without_formats(self):
         self.build(part_changed=False)
         self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)

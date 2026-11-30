@@ -33,9 +33,9 @@ def formats_for(component_type: str, selected: list[str]) -> list[str]:
     return [f for f in selected if f in allowed]
 
 
-def export_path(source: str | Path, fmt: str, outdir: str | Path) -> Path:
-    """<outdir>/<source name without extension>.<fmt>, so it keeps the component number the server requires."""
-    return Path(outdir) / (Path(source).stem + "." + fmt)
+def export_path(source: str | Path, fmt: str, outdir: str | Path, part: str = "") -> Path:
+    """<outdir>/<source name without extension>[-<part>].<fmt>, so it keeps the component number the server requires."""
+    return Path(outdir) / (Path(source).stem + (f"-{part}" if part else "") + "." + fmt)
 
 
 class ExportError(Exception):
@@ -54,4 +54,9 @@ def upload(client: api.Client, revision_id: int, path: str | Path) -> str:
     return str(reply.get("filename", path.name))
 
 
-Exporter = Callable[[Path, str, Path], Path]   # (source file, format, output folder) -> written file
+Exporter = Callable[[Path, str, Path], "Path | list[Path]"]   # (source file, format, output folder) -> written file(s)
+
+
+def as_list(written) -> list[Path]:
+    """An exporter may write one file or several (one per part): always a list."""
+    return [Path(written)] if isinstance(written, (str, Path)) else [Path(w) for w in written]
