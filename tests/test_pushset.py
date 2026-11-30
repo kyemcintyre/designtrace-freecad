@@ -189,10 +189,15 @@ class PushSetTest(unittest.TestCase):
         uploads = [c[2] for c in self.client.calls if c[0] == "upload"]
         self.assertEqual(uploads.count("PRT-0001-a.FCStd"), 1)   # still one source file
 
-    def test_no_exports_for_a_links_only_item_or_without_formats(self):
+    def test_a_links_only_draft_takes_the_files_too_but_nothing_without_formats(self):
         self.build(part_changed=False)
         self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
-        pushset.execute_set(self.plan(), self.client, self.m, formats=["step"], exporter=lambda *a: self.fail("exported"))
+        pset = self.plan()
+        self.assertTrue(pset.items[0].links_only)
+        self.assertEqual(pset.items[0].export_target.id, 100)
+        results = pushset.execute_set(pset, self.client, self.m, formats=["step"], exporter=self.fake_exporter)
+        self.assertEqual(results[0].exported, ["ASM-0001-top.step"])
+        self.assertIn(("upload", 100, "ASM-0001-top.step"), self.client.calls)
         self.build()
         pushset.execute_set(self.plan(), self.client, self.m, exporter=lambda *a: self.fail("exported"))
 

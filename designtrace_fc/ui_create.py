@@ -280,7 +280,7 @@ class PushDialog(QtWidgets.QDialog):
             layout.addWidget(QtWidgets.QLabel("Change notes for the new revisions"))
             layout.addWidget(self.notes)
         self.format_boxes: dict[str, QtWidgets.QCheckBox] = {}
-        kinds = {i.component.type for i in (pushset.exportable(pset) if upload_only else pset.items) if upload_only or i.plan.will_push}
+        kinds = {i.component.type for i in (pushset.exportable(pset) if upload_only else pset.items) if upload_only or i.plan.will_push or i.export_target is not None}
         shown = [f for f in exports.ALL_FORMATS if any(f in exports.formats_for(k, list(exports.ALL_FORMATS)) for k in kinds)]
         if shown:
             row = QtWidgets.QHBoxLayout()
@@ -416,7 +416,7 @@ def _drawing_pages(pset: pushset.PushSet, upload_only: bool = False) -> dict[str
     """The TechDraw pages (name, label) of each drawing document in the push (or upload) that is open in FreeCAD, in tree order."""
     found = {}
     for item in pset.items:
-        if item.component.type == "drawing" and (item.export_target is not None if upload_only else item.plan.will_push):
+        if item.component.type == "drawing" and (item.export_target is not None if upload_only else item.plan.will_push or item.export_target is not None):
             doc = docs.loaded_document(item.path)
             if doc is not None:
                 found[str(item.path)] = docs.pdf_pages(doc)

@@ -177,7 +177,7 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
                 client.sync_children(rev_id, links.payload(wanted))
                 synced = len(wanted)
         result = SetResult(item.path, item.component.ref, rev_ref, created, pushed, synced)
-        if pushed:
+        if pushed or item.export_target is not None:   # a Draft that already has its source (links only) takes the files too
             _export_item(item, rev_id, client, formats, exporter, result)
         out.append(result)
     if progress:
