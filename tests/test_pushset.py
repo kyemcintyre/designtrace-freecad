@@ -196,6 +196,42 @@ class PushSetTest(unittest.TestCase):
         self.build()
         pushset.execute_set(self.plan(), self.client, self.m, exporter=lambda *a: self.fail("exported"))
 
+    def in_sync(self, asm_status):
+        self.build(asm_status=asm_status, part_changed=False)
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
+        self.refs = lambda path: []
+        return self.plan()
+
+    def fake_exporter(self, source, fmt, outdir):
+        out = exports.export_path(source, fmt, outdir)
+        out.write_bytes(f"{fmt} of {source.name}".encode())
+        return out
+
+    def test_presentation_files_can_be_added_to_a_draft_that_is_in_sync(self):
+        pset = self.in_sync(asm_status=0)
+        self.assertFalse(pset.ready)
+        self.assertEqual([i.component.ref for i in pushset.exportable(pset)], ["ASM-0001"])
+        results = pushset.export_unchanged(pset, self.client, ["step", "pdf"], self.fake_exporter)   # pdf does not apply to an assembly
+        self.assertEqual([(r.component_ref, r.revision_ref, r.exported, r.pushed_file) for r in results],
+                         [("ASM-0001", "X-A", ["ASM-0001-top.step"], False)])
+        self.assertEqual(self.client.calls, [("upload", 100, "ASM-0001-top.step")])   # no new revision, the source is not sent again
+
+    def test_a_released_revision_in_sync_has_nowhere_to_add_files(self):
+        pset = self.in_sync(asm_status=2)
+        self.assertFalse(pset.ready)
+        self.assertEqual(pushset.exportable(pset), [])
+        self.assertEqual(pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter), [])
+        self.assertEqual(self.client.calls, [])
+
+    def test_failed_export_is_reported_when_adding_files(self):
+        pset = self.in_sync(asm_status=0)
+
+        def failing(source, fmt, outdir):
+            raise exports.ExportError("no solids")
+
+        results = pushset.export_unchanged(pset, self.client, ["step"], failing)
+        self.assertEqual(results[0].export_errors, ["STEP: no solids"])
+
     def test_removed_reference_removes_the_link(self):
         self.build(part_changed=False, asm_links=[link(1, 110, 11), link(2, 130, 13)])
         pset = self.plan()

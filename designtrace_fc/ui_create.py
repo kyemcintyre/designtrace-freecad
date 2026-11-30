@@ -229,6 +229,13 @@ def add_document(settings: config.Settings, parent, design_id: int | None = None
     return b
 
 
+def describe_uploads(pset: pushset.PushSet) -> str:
+    """What uploading presentation files to the Drafts that already have their source will do."""
+    blocks = [f"{i.component.ref}  {i.plan.path.name}: the source is already in Draft {i.export_target.rev}; presentation files are added to it "
+              "(a file of the same name is replaced)" for i in pushset.exportable(pset)]
+    return "\n\n".join(blocks)
+
+
 def describe_set(pset: pushset.PushSet) -> str:
     """What a push will do, one block per file, children first."""
     blocks = []
@@ -255,25 +262,25 @@ def describe_set(pset: pushset.PushSet) -> str:
 
 class PushDialog(QtWidgets.QDialog):
     def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None, split: bool = False,
-                 pages: dict[str, list[tuple[str, str]]] | None = None):
+                 pages: dict[str, list[tuple[str, str]]] | None = None, upload_only: bool = False):
         """`pages` maps a drawing document's path to its TechDraw pages as (name, label) in tree order: they are listed under the PDF
         box to choose and reorder, for each document with more than one."""
         super().__init__(parent)
         root = pset.items[-1].component
-        self.setWindowTitle(f"Push {root.ref}")
-        summary = QtWidgets.QPlainTextEdit(describe_set(pset))
+        self.setWindowTitle(f"{'Upload files for' if upload_only else 'Push'} {root.ref}")
+        summary = QtWidgets.QPlainTextEdit(describe_uploads(pset) if upload_only else describe_set(pset))
         summary.setReadOnly(True)
         self.notes = QtWidgets.QPlainTextEdit()
         self.notes.setFixedHeight(70)
         self.notes.setPlaceholderText("What changed (optional)")
         layout = QtWidgets.QVBoxLayout(self)
-        layout.addWidget(QtWidgets.QLabel("This will:"))
+        layout.addWidget(QtWidgets.QLabel("Everything is in sync with the server. This will:" if upload_only else "This will:"))
         layout.addWidget(summary)
-        if any(i.plan.new_revision for i in pset.items):
+        if not upload_only and any(i.plan.new_revision for i in pset.items):
             layout.addWidget(QtWidgets.QLabel("Change notes for the new revisions"))
             layout.addWidget(self.notes)
         self.format_boxes: dict[str, QtWidgets.QCheckBox] = {}
-        kinds = {i.component.type for i in pset.items if i.plan.will_push}
+        kinds = {i.component.type for i in (pushset.exportable(pset) if upload_only else pset.items) if upload_only or i.plan.will_push}
         shown = [f for f in exports.ALL_FORMATS if any(f in exports.formats_for(k, list(exports.ALL_FORMATS)) for k in kinds)]
         if shown:
             row = QtWidgets.QHBoxLayout()
@@ -300,7 +307,7 @@ class PushDialog(QtWidgets.QDialog):
             self.format_boxes["pdf"].toggled.connect(self._show_pages)
             self._show_pages()
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Push")
+        buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Upload" if upload_only else "Push")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -370,11 +377,46 @@ class PushDialog(QtWidgets.QDialog):
         return self.split_box is not None and self.split_box.isChecked()
 
 
-def _drawing_pages(pset: pushset.PushSet) -> dict[str, list[tuple[str, str]]]:
-    """The TechDraw pages (name, label) of each drawing document in the push that is open in FreeCAD, in tree order."""
+def _upload_only(settings: config.Settings, parent, client, pset: pushset.PushSet, b) -> list[pushset.SetResult] | None:
+    """Everything is on the server already: offer to upload presentation files to the Draft that has the source."""
+    if not pushset.exportable(pset):
+        released = next((i.plan.unchanged for i in pset.items if i.plan.unchanged), "")
+        QtWidgets.QMessageBox.information(
+            parent, "DesignTrace",
+            f"Nothing to push: {b.component_ref} and its links are already on the server" + (f" ({released})" if released else "") + ".\n\n"
+            "There is no Draft revision to add presentation files to: files of a released revision are locked. "
+            "Change the document and push to start a new revision, or unlock the revision in DesignTrace.")
+        return None
+    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset, upload_only=True), upload_only=True)
+    if not dlg.format_boxes:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "Nothing to push, and no presentation format applies to this component.")
+        return None
+    if not dlg.exec():
+        return None
+    formats = dlg.chosen_formats()
+    if not formats:
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "Tick at least one format to upload.")
+        return None
+    settings.export_formats = formats
+    if dlg.split_box is not None:
+        settings.split_exports = dlg.chosen_split()
+    results = run_call(parent, pushset.export_unchanged, pset, client, formats,
+                       functools.partial(_export_off_gui, split=dlg.chosen_split(), pages=dlg.chosen_pages()))
+    if results is not None:
+        lines = []
+        for r in results:
+            line = f"{r.component_ref} ({r.revision_ref}): " + ("uploaded " + ", ".join(r.exported) if r.exported else "nothing uploaded")
+            lines.append(line)
+            lines += [f"    {err}" for err in r.export_errors]
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", "\n".join(lines))
+    return results
+
+
+def _drawing_pages(pset: pushset.PushSet, upload_only: bool = False) -> dict[str, list[tuple[str, str]]]:
+    """The TechDraw pages (name, label) of each drawing document in the push (or upload) that is open in FreeCAD, in tree order."""
     found = {}
     for item in pset.items:
-        if item.component.type == "drawing" and item.plan.will_push:
+        if item.component.type == "drawing" and (item.export_target is not None if upload_only else item.plan.will_push):
             doc = docs.loaded_document(item.path)
             if doc is not None:
                 found[str(item.path)] = docs.pdf_pages(doc)
@@ -433,8 +475,7 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", "Cannot push yet:\n\n" + "\n".join(pset.problems))
         return None
     if not pset.ready:
-        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push: {b.component_ref} and its links are already on the server.")
-        return None
+        return _upload_only(settings, parent, client, pset, b)
     dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset))
     if not dlg.exec():
         return None

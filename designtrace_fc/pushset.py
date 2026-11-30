@@ -71,6 +71,12 @@ class SetItem:
     def active(self) -> bool:
         return self.plan.will_push or self.links_only
 
+    @property
+    def export_target(self) -> model.RevisionInfo | None:
+        """The Draft that already has this file: presentation files can still be added to it (a released revision is locked)."""
+        t = self.plan.target
+        return t if t is not None and self.plan.unchanged and not self.plan.blocked and t.status == 0 else None
+
 
 @dataclass
 class PushSet:
@@ -171,15 +177,47 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
                 client.sync_children(rev_id, links.payload(wanted))
                 synced = len(wanted)
         result = SetResult(item.path, item.component.ref, rev_ref, created, pushed, synced)
-        wanted_formats = exports.formats_for(item.component.type, formats or [])
-        if pushed and exporter is not None and wanted_formats:
-            with tempfile.TemporaryDirectory(prefix="designtrace-export-") as tmp:
-                for fmt in wanted_formats:
-                    try:
-                        for written in exports.as_list(exporter(item.path, fmt, Path(tmp))):
-                            result.exported.append(exports.upload(client, rev_id, written))
-                    except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
-                        result.export_errors.append(f"{fmt.upper()}: {exc}")
+        if pushed:
+            _export_item(item, rev_id, client, formats, exporter, result)
+        out.append(result)
+    if progress:
+        progress(len(todo), len(todo), "")
+    return out
+
+
+def _export_item(item: SetItem, rev_id: int, client: api.Client, formats: list[str] | None, exporter: exports.Exporter | None,
+                 result: SetResult) -> None:
+    """Make the wanted presentation files of this document and upload them to the revision; failures are listed, not raised."""
+    wanted = exports.formats_for(item.component.type, formats or [])
+    if exporter is None or not wanted:
+        return
+    with tempfile.TemporaryDirectory(prefix="designtrace-export-") as tmp:
+        for fmt in wanted:
+            try:
+                for written in exports.as_list(exporter(item.path, fmt, Path(tmp))):
+                    result.exported.append(exports.upload(client, rev_id, written))
+            except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
+                result.export_errors.append(f"{fmt.upper()}: {exc}")
+
+
+def exportable(pset: PushSet) -> list[SetItem]:
+    """Items whose source is already on the server in a Draft: nothing to push, but presentation files can be uploaded."""
+    return [i for i in pset.items if i.export_target is not None]
+
+
+def export_unchanged(pset: PushSet, client: api.Client, formats: list[str], exporter: exports.Exporter,
+                     progress: Callable[[int, int, str], None] | None = None) -> list[SetResult]:
+    """Upload presentation files to the Drafts that already have their source (same-named files are replaced)."""
+    if pset.problems:
+        raise sync.SyncError(pset.problems[0])
+    todo = exportable(pset)
+    out: list[SetResult] = []
+    for n, item in enumerate(todo):
+        if progress:
+            progress(n, len(todo), item.component.ref)
+        target = item.export_target
+        result = SetResult(item.path, item.component.ref, target.ref, False, False, None)
+        _export_item(item, target.id, client, formats, exporter, result)
         out.append(result)
     if progress:
         progress(len(todo), len(todo), "")
