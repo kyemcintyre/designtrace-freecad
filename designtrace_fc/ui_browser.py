@@ -69,7 +69,7 @@ class BrowserPanel(QtWidgets.QWidget):
         top_layout.addWidget(self.more_button)
 
         self.component_tree = QtWidgets.QTreeWidget()
-        self.component_tree.setHeaderLabels(["Component", "Type", "State", "Local", "Updated"])
+        self.component_tree.setHeaderLabels(["Component", "Type", "State", "Local", "Released"])
         self.component_tree.setAlternatingRowColors(True)
         self.component_tree.itemSelectionChanged.connect(self.update_buttons)
         self.pull_button = QtWidgets.QPushButton("Pull && open")
@@ -237,7 +237,7 @@ class BrowserPanel(QtWidgets.QWidget):
         local = status.local_status(comp, self._manifest) if self._manifest is not None else status.Status("")
         item = QtWidgets.QTreeWidgetItem([title, comp.type_label, ", ".join(comp.badges), local.state if local.state != status.IN_SYNC else "in sync", comp.updated_text])
         item.setToolTip(3, local.detail)
-        item.setToolTip(4, "When its newest released revision was released")
+        item.setToolTip(4, "When its newest released revision was released (drafts are not dated)")
         if local.needs_attention:
             item.setForeground(3, self._warn_brush)
         item.setData(0, ITEM_DATA, comp.id)
