@@ -161,10 +161,17 @@ class BrowserPanel(QtWidgets.QWidget):
     def refresh(self) -> None:
         self.reload_designs()
 
-    @_guarded
     def refresh_keep(self, select_design_id: int | None = None) -> None:
         """Reload the design list after something changed on the server (a design or document was created, a push went through),
-        keeping the open design and the selected component. `select_design_id` opens that design instead, e.g. one just created."""
+        keeping the open design and the selected component. `select_design_id` opens that design instead, e.g. one just created.
+        Takes an argument, so it is guarded here (`_guarded` is for slots that take only self)."""
+        try:
+            self._refresh_keep(select_design_id)
+        except Exception as exc:
+            errors.log_unexpected(exc)
+            self.say(errors.describe(exc), error=True)
+
+    def _refresh_keep(self, select_design_id: int | None) -> None:
         items = self.design_tree.selectedItems()
         design_id = select_design_id if select_design_id is not None else (int(items[0].data(0, ITEM_DATA)) if items else None)
         keep = self._selection()
