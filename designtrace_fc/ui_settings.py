@@ -31,6 +31,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self.plain_check.setChecked(self.settings.plaintext_allowed)
         self.hardware_check = QtWidgets.QCheckBox("Include hardware (parts linked from another folder) in pushed STEP, STL and 3MF files")
         self.hardware_check.setChecked(self.settings.include_hardware)
+        self.refresh_combo = QtWidgets.QComboBox()
+        self.refresh_combo.addItem("Never", 0)
+        for minutes in config.Settings.REFRESH_CHOICES:
+            self.refresh_combo.addItem(f"Every {minutes} minutes", minutes)
+        self.refresh_combo.setCurrentIndex(max(0, self.refresh_combo.findData(self.settings.refresh_minutes)))
         self.result = QtWidgets.QPlainTextEdit()
         self.result.setReadOnly(True)
         self.result.setMaximumHeight(110)
@@ -42,6 +47,7 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("", self.key_note)
         form.addRow("", self.plain_check)
         form.addRow("", self.hardware_check)
+        form.addRow("Check for changes", self.refresh_combo)
 
         self.test_button = QtWidgets.QPushButton("Test connection")
         self.test_button.clicked.connect(self.test_connection)
@@ -77,6 +83,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.settings.work_folder = self.folder_edit.text()
         self.settings.plaintext_allowed = self.plain_check.isChecked()
         self.settings.include_hardware = self.hardware_check.isChecked()
+        self.settings.refresh_minutes = int(self.refresh_combo.currentData())
         typed = self.key_edit.text().strip()
         return self.settings.set_api_key(typed) if typed else ""
 

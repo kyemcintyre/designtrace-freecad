@@ -39,6 +39,10 @@ class BrowserPanel(QtWidgets.QWidget):
         self._page = 0
         self._query = ""
         self._warn_brush = QtGui.QBrush(QtGui.QColor("#c26a00"))
+        self._quiet = False   # set during the timed refresh: a failure leaves the screen alone instead of showing an error
+        self._timer = QtCore.QTimer(self)
+        self._timer.timeout.connect(self.auto_refresh)
+        self.apply_refresh_interval()
 
         self.search = QtWidgets.QLineEdit()
         self.search.setPlaceholderText("Search designs (DSN, name, customer, part number)")
@@ -121,6 +125,8 @@ class BrowserPanel(QtWidgets.QWidget):
     def _client(self) -> api.Client | None:
         key = self.settings.get_api_key()
         if not self.settings.url or not key:
+            if self._quiet:
+                return None
             self.say("Not connected. Open Settings to add the server address and your API key.", error=True)
             return None
         try:
@@ -138,7 +144,8 @@ class BrowserPanel(QtWidgets.QWidget):
         try:
             return ui_worker.run(functools.partial(func, *args, **kwargs))
         except api.ApiError as exc:
-            self.say(str(exc), error=True)
+            if not self._quiet:
+                self.say(str(exc), error=True)
             return None
 
     def _design_item(self, d: model.DesignSummary) -> QtWidgets.QTreeWidgetItem:
@@ -155,7 +162,26 @@ class BrowserPanel(QtWidgets.QWidget):
         from .ui_settings import SettingsDialog
 
         if SettingsDialog(self.settings, self).exec():
+            self.apply_refresh_interval()
             self.refresh()
+
+    def apply_refresh_interval(self) -> None:
+        """(Re)start the timer from the setting; 0 stops it."""
+        minutes = self.settings.refresh_minutes
+        if minutes:
+            self._timer.start(minutes * 60 * 1000)
+        else:
+            self._timer.stop()
+
+    def auto_refresh(self) -> None:
+        """The timer's tick: reload quietly, keeping the selection. Skipped while the panel is hidden, not set up, or a dialog is open."""
+        if not self.isVisible() or not self.settings.url or QtWidgets.QApplication.activeModalWidget() is not None:
+            return
+        self._quiet = True
+        try:
+            self.refresh_keep()
+        finally:
+            self._quiet = False
 
     @_guarded
     def refresh(self) -> None:
@@ -169,11 +195,17 @@ class BrowserPanel(QtWidgets.QWidget):
             self._refresh_keep(select_design_id)
         except Exception as exc:
             errors.log_unexpected(exc)
-            self.say(errors.describe(exc), error=True)
+            if not self._quiet:
+                self.say(errors.describe(exc), error=True)
 
     def _refresh_keep(self, select_design_id: int | None) -> None:
         items = self.design_tree.selectedItems()
-        design_id = select_design_id if select_design_id is not None else (int(items[0].data(0, ITEM_DATA)) if items else None)
+        if select_design_id is not None:
+            design_id = select_design_id
+        elif items:
+            design_id = int(items[0].data(0, ITEM_DATA))
+        else:
+            design_id = self._overview.id if self._overview is not None else None   # an open design that is not on the list's first page
         keep = self._selection()
         self.reload_designs()
         if design_id is None:
@@ -202,26 +234,33 @@ class BrowserPanel(QtWidgets.QWidget):
     @_guarded
     def reload_designs(self) -> None:
         self._query = self.search.text().strip()
+        first = None
+        if self._quiet:   # timed refresh: fetch before clearing, so a server that is down leaves the list as it was
+            client = self._client()
+            first = self._call(client.staff_designs, self._query, 0, PAGE_SIZE, sort="updated") if client else None
+            if first is None:
+                return
         self._page = 0
         self._designs = []
         self.design_tree.clear()
         self.component_tree.clear()
         self._overview = None
         self.more_button.hide()
-        self._load_page()
+        self._load_page(first)
 
     @_guarded
     def load_more(self) -> None:
         self._page += 1
         self._load_page()
 
-    def _load_page(self) -> None:
-        client = self._client()
-        if client is None:
-            return
-        raw = self._call(client.staff_designs, self._query, self._page, PAGE_SIZE, sort="updated")  # most recently changed first
+    def _load_page(self, raw: dict | None = None) -> None:
         if raw is None:
-            return
+            client = self._client()
+            if client is None:
+                return
+            raw = self._call(client.staff_designs, self._query, self._page, PAGE_SIZE, sort="updated")  # most recently changed first
+            if raw is None:
+                return
         page = model.DesignPage.parse(raw)
         self._designs += page.items
         for d in page.items:
