@@ -70,7 +70,7 @@ class GatherTest(unittest.TestCase):
 
 
 class ExportTest(unittest.TestCase):
-    def run_export(self, fmt, objs, hardware=(), include=False, shapes=(("A", "sa"), ("B", "sb")), split=None, setting=False):
+    def run_export(self, fmt, objs, hardware=(), include=False, shapes=(("A", "sa"), ("B", "sb")), split=None, setting=False, bodies=None):
         doc = types.SimpleNamespace(RootObjects=objs, Objects=objs)
         written = []
 
@@ -83,7 +83,7 @@ class ExportTest(unittest.TestCase):
                 mock.patch.object(docs, "_make_file", make_file), \
                 mock.patch.object(config, "Settings", lambda: types.SimpleNamespace(include_hardware=include, split_exports=setting)), \
                 tempfile.TemporaryDirectory() as d:
-            out = docs.export("/w/PRT-0001-x.FCStd", fmt, d, split)
+            out = docs.export("/w/PRT-0001-x.FCStd", fmt, d, split, bodies=bodies)
         return ([p.name for p in out] if isinstance(out, list) else out.name), written
 
     def test_every_solid_format_is_written_from_the_named_parts(self):
@@ -102,6 +102,37 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(len(names), 2)
         name, _ = self.run_export("stl", [Obj("A")], setting=False)
         self.assertEqual(name, "PRT-0001-x.stl")
+
+    def test_a_3mf_holds_only_the_chosen_bodies(self):
+        _, written = self.run_export("3mf", [Obj("A")], shapes=(("A", "sa"), ("B", "sb"), ("C", "sc")), bodies=["C", "A"])
+        self.assertEqual(written[0], ("3mf", ["A", "C"], "PRT-0001-x.3mf"))   # in the document's order, not the order ticked
+
+    def test_the_body_choice_leaves_step_and_stl_whole(self):
+        for fmt in ("step", "stl"):
+            _, written = self.run_export(fmt, [Obj("A")], bodies=["A"])
+            self.assertEqual(written[0][1], ["A", "B"])
+
+    def test_split_3mf_makes_a_file_per_chosen_body(self):
+        names, _ = self.run_export("3mf", [Obj("A")], shapes=(("A", "sa"), ("B", "sb"), ("C", "sc")), split=True, bodies=["B", "C"])
+        self.assertEqual(names, ["PRT-0001-x-B.3mf", "PRT-0001-x-C.3mf"])
+
+    def test_a_3mf_with_no_body_chosen_says_so(self):
+        with self.assertRaises(exports.ExportError) as cm:
+            self.run_export("3mf", [Obj("A")], bodies=[])
+        self.assertIn("no body is selected", str(cm.exception))
+
+    def test_solid_parts_lists_the_names_an_export_would_use(self):
+        doc = types.SimpleNamespace(RootObjects=[Obj("A"), Obj("Hidden", visible=False), Obj("Page", "TechDraw::DrawPage")])
+        seen = []
+
+        def fake_gather(objs, inc=False, visible_only=False):
+            seen.append(([o.Label for o in objs], visible_only))
+            return [("A", "sa"), ("B", "sb")], [], []
+
+        with mock.patch.object(docs, "gather_shapes", fake_gather), \
+                mock.patch.object(config, "Settings", lambda: types.SimpleNamespace(include_hardware=False)):
+            self.assertEqual(docs.solid_parts(doc), ["A", "B"])
+        self.assertEqual(seen, [(["A"], True)])   # hidden objects and drawings are not offered
 
     def test_a_single_part_is_never_split(self):
         name, _ = self.run_export("stl", [Obj("A")], shapes=(("A", "sa"),), split=True)
