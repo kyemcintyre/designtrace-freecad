@@ -114,6 +114,18 @@ class Client:
                 url += "?" + urllib.parse.urlencode(clean)
         return url
 
+    def _open(self, req: urllib.request.Request, stream: tuple[Any, int] | None = None):
+        """`_OPENER.open(req)`, trying again (see RETRY_DELAYS) when the server's name could not be looked up."""
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            try:
+                return _OPENER.open(req, timeout=self.timeout)
+            except urllib.error.URLError as exc:
+                if not isinstance(exc.reason, socket.gaierror) or attempt >= len(RETRY_DELAYS):
+                    raise
+                _sleep(RETRY_DELAYS[attempt])
+                if stream is not None:
+                    stream[0].seek(0)
+
     def request(self, method: str, path: str, body: Any = None, query: dict[str, Any] | None = None,
                 stream: tuple[Any, int] | None = None) -> Any:
         """`stream` = (open binary file holding a JSON body, its length): sent from disk, so a big upload is never held in memory."""
@@ -132,18 +144,8 @@ class Client:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self._url(path, query), data=data, headers=headers, method=method)
         try:
-            for attempt in range(len(RETRY_DELAYS) + 1):
-                try:
-                    with _OPENER.open(req, timeout=self.timeout) as resp:
-                        raw = resp.read()
-                    break
-                except urllib.error.URLError as exc:
-                    lookup_failed = isinstance(exc.reason, socket.gaierror)
-                    if not lookup_failed or attempt >= len(RETRY_DELAYS):
-                        raise
-                    _sleep(RETRY_DELAYS[attempt])
-                    if stream is not None:
-                        stream[0].seek(0)
+            with self._open(req, stream) as resp:
+                raw = resp.read()
         except urllib.error.HTTPError as exc:
             raise self._error_from_http(exc) from None
         except urllib.error.URLError as exc:
@@ -204,7 +206,7 @@ class Client:
         """Open the download and return (response, announced SHA-256). A file kept in S3 is answered with a 307 to a presigned link
         (header X-DesignTrace-Storage: s3), which is followed once, without the API key. Any other redirect is refused."""
         try:
-            resp = _OPENER.open(req, timeout=self.timeout)
+            resp = self._open(req)
             return resp, (resp.headers.get("X-Content-SHA256") or "").strip().lower()
         except urllib.error.HTTPError as exc:
             location = exc.headers.get("Location", "") if exc.headers else ""
@@ -214,7 +216,7 @@ class Client:
                 raise
             exc.close()
         try:
-            return _OPENER.open(self._storage_request(location), timeout=self.timeout), announced
+            return self._open(self._storage_request(location)), announced
         except urllib.error.HTTPError as exc:
             try:
                 raise ApiError(exc.code, f"The file store refused the download ({exc.code} {exc.reason}); the link may have expired, so try again.") from None

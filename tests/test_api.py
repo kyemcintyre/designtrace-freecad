@@ -98,6 +98,29 @@ class ApiTest(unittest.TestCase):
         self.assertIn("Cannot reach the server", str(ctx.exception))
         self.assertFalse(ctx.exception.uncertain)
 
+    def test_a_download_retries_a_failed_name_lookup_too(self):
+        import socket
+        import tempfile
+        import urllib.error
+        from pathlib import Path
+        from unittest import mock
+
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/files/3/content")] = (200, b"data")
+        real = api._OPENER.open
+        calls = {"n": 0}
+
+        def flaky(req, timeout=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed"))
+            return real(req, timeout=timeout)
+
+        with mock.patch.object(api._OPENER, "open", flaky), mock.patch.object(api, "_sleep", lambda s: None), \
+                tempfile.TemporaryDirectory() as d:
+            self.client().download_file(3, Path(d, "f.bin"))
+            self.assertEqual(Path(d, "f.bin").read_bytes(), b"data")
+        self.assertEqual(calls["n"], 2)
+
     def test_a_timeout_is_not_retried(self):
         import urllib.error
         from unittest import mock
