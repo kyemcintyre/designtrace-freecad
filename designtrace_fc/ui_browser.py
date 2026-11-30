@@ -66,6 +66,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self.design_tree.setHeaderLabels(["Design", "Customer", "State", "Updated"])
         self.design_tree.setRootIsDecorated(False)
         self.design_tree.itemSelectionChanged.connect(self.design_selected)
+        self.design_tree.itemSelectionChanged.connect(self.update_buttons)   # "Open in Dolibarr" works on a design too
         self.more_button = QtWidgets.QPushButton("Load more designs")
         self.more_button.clicked.connect(self.load_more)
         self.more_button.hide()
