@@ -10,7 +10,9 @@ from PySide import QtCore, QtGui, QtWidgets  # FreeCAD's PySide shim
 
 import functools
 
-from . import api, config, errors, model, status, sync, ui_worker, worker
+from pathlib import Path
+
+from . import api, config, docs, downloads, errors, links, model, status, sync, ui_worker, worker
 
 ITEM_DATA = QtCore.Qt.ItemDataRole.UserRole
 ITEM_KIND = QtCore.Qt.ItemDataRole.UserRole + 1  # "component" or "revision"
@@ -64,6 +66,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self.design_tree.setHeaderLabels(["Design", "Customer", "State", "Updated"])
         self.design_tree.setRootIsDecorated(False)
         self.design_tree.itemSelectionChanged.connect(self.design_selected)
+        self.design_tree.itemSelectionChanged.connect(self.update_buttons)   # "Open in Dolibarr" works on a design too
         self.more_button = QtWidgets.QPushButton("Load more designs")
         self.more_button.clicked.connect(self.load_more)
         self.more_button.hide()
@@ -86,10 +89,33 @@ class BrowserPanel(QtWidgets.QWidget):
         bottom_layout.setContentsMargins(0, 0, 0, 0)
         bottom_layout.addWidget(self.component_tree)
         bottom_layout.addWidget(self.pull_button)
+        self.open_button = QtWidgets.QPushButton("Open in Dolibarr")
+        self.open_button.setToolTip("Open the selected revision, component or design in your web browser")
+        self.open_button.clicked.connect(self.open_selected)
+        self.download_button = QtWidgets.QPushButton("Download presentation files...")
+        self.download_button.setToolTip("Save the STEP, STL, 3MF and PDF files of the selected revision to a folder you choose")
+        self.download_button.clicked.connect(self.download_selected)
+        files_row = QtWidgets.QHBoxLayout()
+        for button in (self.open_button, self.download_button):
+            button.setEnabled(False)
+            files_row.addWidget(button)
+        bottom_layout.addLayout(files_row)
+        for tree in (self.design_tree, self.component_tree):
+            tree.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+            tree.customContextMenuRequested.connect(lambda pos, t=tree: self.show_menu(t, pos))
         self.submit_button = QtWidgets.QPushButton("Submit for review")
         self.release_button = QtWidgets.QPushButton("Release...")
         self.compare_button = QtWidgets.QPushButton("Compare")
         self.ack_button = QtWidgets.QPushButton("No change needed...")
+        self.insert_button = QtWidgets.QPushButton("Insert into assembly")
+        self.insert_button.setToolTip("Pull the selected part or assembly and link it into the open assembly, pinned to this revision")
+        self.insert_button.clicked.connect(self.insert_selected)
+        self.push_all_button = QtWidgets.QPushButton("Push changes...")
+        self.push_all_button.setToolTip("Push everything in the selected design whose local file changed, in one go")
+        self.push_all_button.clicked.connect(self.push_design_changes)
+        self.files_button = QtWidgets.QPushButton("Files...")
+        self.files_button.setToolTip("See, upload, replace, delete and preview the files of the selected revision")
+        self.files_button.clicked.connect(self.files_selected)
         self.submit_button.setToolTip("Send the Draft revision of the selected component for review")
         self.release_button.setToolTip("Release the revision that is in review (needs the release right)")
         self.compare_button.setToolTip("Files of the selected revision against the one before it (or the latest two revisions)")
@@ -99,10 +125,13 @@ class BrowserPanel(QtWidgets.QWidget):
         self.compare_button.clicked.connect(self.compare_selected)
         self.ack_button.clicked.connect(self.acknowledge_selected)
         workflow = QtWidgets.QHBoxLayout()
-        for button in (self.submit_button, self.release_button, self.compare_button, self.ack_button):
+        more = QtWidgets.QHBoxLayout()
+        for button, row in ((self.submit_button, workflow), (self.release_button, workflow), (self.compare_button, workflow), (self.ack_button, workflow),
+                            (self.files_button, more), (self.insert_button, more), (self.push_all_button, more)):
             button.setEnabled(False)
-            workflow.addWidget(button)
+            row.addWidget(button)
         bottom_layout.addLayout(workflow)
+        bottom_layout.addLayout(more)
         self._overview: model.DesignOverview | None = None
         self._manifest: sync.Manifest | None = None
 
@@ -362,12 +391,109 @@ class BrowserPanel(QtWidgets.QWidget):
     def update_buttons(self) -> None:
         items = self.component_tree.selectedItems()
         self.pull_button.setEnabled(bool(items) and items[0].data(0, ITEM_KIND) in ("component", "revision"))
+        self.open_button.setEnabled(self._web_target() is not None)
+        self.download_button.setEnabled(self._download_target()[1] is not None)
         comp = self._selected_component()
         open_rev = comp.open_revision if comp else None
         self.submit_button.setEnabled(bool(open_rev and open_rev.status == 0 and not comp.external))
         self.release_button.setEnabled(bool(open_rev and open_rev.status == 1 and not comp.external))
         self.compare_button.setEnabled(bool(comp and len(comp.revisions) > 1))
         self.ack_button.setEnabled(bool(comp and self._overview and not comp.external and status.stale_links(self._overview, comp)))
+        self.files_button.setEnabled(self._files_revision() is not None)
+        self.insert_button.setEnabled(bool(comp) and not comp.external and links.component_type(comp.ref) != "drawing")
+        self.push_all_button.setEnabled(self._overview is not None)
+
+    def _files_revision(self) -> model.RevisionInfo | None:
+        """The revision the Files dialog shows: the selected one, else the component's open (or latest) one."""
+        comp = self._selected_component()
+        if comp is None or not comp.revisions:
+            return None
+        picked = self._selection()
+        if picked and picked[1] is not None:
+            return next((r for r in comp.revisions if r.id == picked[1]), None)
+        return comp.open_revision or comp.revisions[-1]
+
+    # -- open in Dolibarr, download presentation files ---------------------------------------
+
+    def _download_target(self) -> tuple[model.ComponentInfo | None, model.RevisionInfo | None]:
+        """The component and revision whose files to download: the selected revision, or the component's default one."""
+        comp = self._selected_component()
+        picked = self._selection()
+        if comp is None or picked is None:
+            return None, None
+        return comp, (comp.revision(picked[1]) if picked[1] else comp.default_revision())
+
+    def _web_target(self, tree=None) -> tuple[str, int] | None:
+        """(kind, id) of what to open: the clicked tree's selection (components tree first)."""
+        if tree is not self.design_tree:
+            picked = self._selection()
+            if picked is not None:
+                return ("revision", picked[1]) if picked[1] else ("component", picked[0])
+        items = self.design_tree.selectedItems()
+        if tree is not self.component_tree and items:
+            return "design", int(items[0].data(0, ITEM_DATA))
+        return None
+
+    def show_menu(self, tree, pos) -> None:
+        item = tree.itemAt(pos)
+        if item is None:
+            return
+        tree.setCurrentItem(item)
+        menu = QtWidgets.QMenu(self)
+        target = self._web_target(tree)
+        if target is not None:
+            open_action = menu.addAction(f"Open {target[0]} in Dolibarr")
+            open_action.triggered.connect(lambda: self.open_selected(tree))
+        if tree is self.component_tree and self.download_button.isEnabled():
+            menu.addAction("Download presentation files...").triggered.connect(self.download_selected)
+        if not menu.isEmpty():
+            menu.exec(tree.viewport().mapToGlobal(pos))
+
+    def open_selected(self, tree=None) -> None:
+        try:
+            if not self.settings.url:
+                self.say("Not connected. Open Settings to add the server address.", error=True)
+                return
+            target = self._web_target(tree if isinstance(tree, QtWidgets.QTreeWidget) else None)
+            if target is None:
+                return
+            url = downloads.dolibarr_url(api.normalise_url(self.settings.url), *target)
+            if not QtGui.QDesktopServices.openUrl(QtCore.QUrl(url)):
+                self.say(f"Could not open your web browser. The address is {url}", error=True)
+        except Exception as exc:
+            errors.log_unexpected(exc)
+            self.say(errors.describe(exc), error=True)
+
+    @_guarded
+    def download_selected(self) -> None:
+        comp, rev = self._download_target()
+        client = self._client()
+        if comp is None or rev is None or client is None:
+            return
+        files = downloads.presentation_files(rev)
+        if not files:
+            self.say(f"{rev.ref} has no presentation files (STEP, STL, 3MF, PDF).", error=True)
+            return
+        folder = QtWidgets.QFileDialog.getExistingDirectory(self, f"Save {len(files)} file(s) of {rev.ref} to", self.settings.download_folder)
+        if not folder:
+            return
+        self.settings.download_folder = folder
+        progress = QtWidgets.QProgressDialog("Downloading...", "", 0, max(1, len(files)), self)
+        progress.setCancelButton(None)
+        progress.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
+        progress.show()
+
+        def tick(done: int, total: int, name: str) -> None:
+            progress.setMaximum(max(1, total))
+            progress.setValue(done)
+            progress.setLabelText(f"Downloading {name}" if name else "Done")
+
+        try:
+            result = ui_worker.run(lambda: downloads.download_files(
+                client, files, folder, lambda done, total, name: worker.post_gui(tick, done, total, name)))
+        finally:
+            progress.close()
+        self.say(f"{rev.ref} to {folder}\n" + result.summary(), error=not result.ok)
 
     def _selected_component(self) -> model.ComponentInfo | None:
         picked = self._selection()
@@ -433,6 +559,36 @@ class BrowserPanel(QtWidgets.QWidget):
         CompareDialog(comp, raw, self).exec()
 
     @_guarded
+    def push_design_changes(self) -> None:
+        if self._overview is None:
+            return
+        from .ui_create import push_design
+
+        if push_design(self.settings, self, self._overview.id) is not None:
+            self._reload_overview()
+
+    @_guarded
+    def files_selected(self) -> None:
+        comp, client, rev = self._selected_component(), self._client(), self._files_revision()
+        if not (comp and client and rev) or self._overview is None:
+            return
+        design_id = self._overview.id
+        rev_id = rev.id
+
+        def reload():
+            raw = self._call(client.staff_design_overview, design_id)
+            if raw is None:
+                return None
+            fresh = model.DesignOverview.parse(raw)
+            comp2 = fresh.components.get(comp.id)
+            return next((r for r in comp2.revisions if r.id == rev_id), None) if comp2 else None
+
+        from .ui_files import FilesDialog
+
+        FilesDialog(client, comp.ref, rev, reload, self).exec()
+        self._reload_overview()
+
+    @_guarded
     def acknowledge_selected(self) -> None:
         comp, client = self._selected_component(), self._client()
         if not (comp and client and self._overview):
@@ -475,6 +631,35 @@ class BrowserPanel(QtWidgets.QWidget):
 
     @_guarded
     def pull_selected(self) -> None:
+        self._pull()
+
+    @_guarded
+    def insert_selected(self) -> None:
+        """Pull the selected component (the selected revision) and add it to the open assembly as a link: the push then pins that revision."""
+        doc = docs.active_document()
+        b = docs.read_binding(doc) if doc is not None else None
+        picked = self._selection()
+        if b is None or links.component_type(b.component_ref) != "assembly":
+            self.say("Open the assembly (a DesignTrace document) you want to insert into first.", error=True)
+            return
+        if picked is None or picked[0] == b.component_id:
+            self.say("Select another component to insert.", error=True)
+            return
+        comp = self._selected_component()
+        if comp is None or links.component_type(comp.ref) == "drawing":
+            self.say("Only parts and assemblies can be inserted into an assembly.", error=True)
+            return
+        self._pull(after=lambda path: self._insert_into(doc, path))
+
+    def _insert_into(self, doc, path) -> None:
+        try:
+            docs.insert_link(doc, path)
+        except (ValueError, RuntimeError, ReferenceError) as exc:   # the assembly may have been closed while the pull ran
+            self.say(str(exc), error=True)
+            return
+        self.say(f"Linked {Path(path).name} into {doc.Label}. Push {doc.Label} to pin this revision.")
+
+    def _pull(self, after=None) -> None:
         import os
 
         picked = self._selection()
@@ -513,9 +698,9 @@ class BrowserPanel(QtWidgets.QWidget):
         if busy:
             QtWidgets.QMessageBox.warning(self, "DesignTrace", "Close these documents first, then pull again:\n" + "\n".join(busy))
             return
-        self._run_pull(plan, client, manifest, replace)
+        self._run_pull(plan, client, manifest, replace, after)
 
-    def _run_pull(self, plan: sync.PullPlan, client: api.Client, manifest: sync.Manifest, replace: bool) -> None:
+    def _run_pull(self, plan: sync.PullPlan, client: api.Client, manifest: sync.Manifest, replace: bool, after=None) -> None:
         progress = QtWidgets.QProgressDialog("Pulling...", "", 0, max(1, len(plan.downloads) + len(plan.conflicts)), self)
         progress.setCancelButton(None)
         progress.setWindowModality(QtCore.Qt.WindowModality.WindowModal)
@@ -548,6 +733,9 @@ class BrowserPanel(QtWidgets.QWidget):
         self.say("\n".join(lines), error=not result.ok)
         roots = plan.root_paths()
         if roots and result.ok and roots[0].exists():
+            if after is not None:
+                after(roots[0])
+                return
             try:
                 import FreeCAD
 

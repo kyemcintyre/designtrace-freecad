@@ -93,12 +93,18 @@ Select a component in the browser:
 
 ## Presentation files
 
+**Revision details and visibility.** When a push creates a revision, the Push dialog also takes *material*, *process*, *machine* and an open *change order* (listed from DesignTrace), applied to every new revision of that push. The API only accepts these when a revision is created, so they cannot be edited afterwards from here. A *Customer can see these files* choice (Hidden, Visible now, Visible on completion; remembered) is set on each uploaded presentation file; it needs the manage-visibility right, and if it is refused the file is still uploaded and the message says so.
+
+**Files...** (browser) lists the files of the selected revision: upload with a role (automatic, source, presentation or production, which is never shown to customers), replace a file in place (same name, role and visibility), delete, change visibility, download, and preview (images, and the thumbnail stored inside a FreeCAD document). Uploading, replacing and deleting only work on a Draft revision; visibility can change on any.
+
+**Push changes...** (browser, with a design selected) pushes every component of that design whose local file changed, in one Push dialog (open documents are saved first; a component that cannot be pushed is left out with a note). **Insert into assembly** pulls the selected part or assembly and adds an App::Link to it in the open assembly; push the assembly to pin that revision.
+
 In the Push dialog, tick **STEP**, **STL** or **3MF** (parts and assemblies) or **PDF** (drawings) to upload an export
 next to the source file, as a *presentation* file of the same revision, named like the source (`PRT-0001-bracket.step`).
 Your choice is remembered. The export is made from the document as it is open in FreeCAD (its visible top-level objects, or the first
 TechDraw page for a PDF). A **3MF** is written by the plugin itself with one named object per part: assemblies, App::Part and
 groups are opened up, each part keeps its label (a trailing `_Link` dropped) and its assembled position, and parts linked from a
-file in another folder (magnets, screws: hardware) are left out of STEP, STL and 3MF alike (these are made from the parts found, so a STEP keeps part names but not colours) unless you tick *Include hardware* in Settings, and hidden objects inside an assembly are not exported. A part has one source file but may have several STEP, STL or 3MF files: tick *One file per part* in the Push dialog (remembered) and an assembly uploads `<source>-<part>.<fmt>` for each part instead of a single file; a file that is not open is not exported. An export that fails is reported, and the push itself still stands.
+file in another folder (magnets, screws: hardware) are left out of STEP, STL and 3MF alike (these are made from the parts found, so a STEP keeps part names but not colours) unless you tick *Include hardware* in Settings, and hidden objects inside an assembly are not exported. A part has one source file but may have several STEP, STL or 3MF files: tick *One file per part* in the Push dialog (remembered) and an assembly uploads `<source>-<part>.<fmt>` for each part instead of a single file; a file that is not open is not exported. A drawing's PDF has one page for each TechDraw page of the document: the Push dialog lists them in tree order, and you tick the ones to include and drag them (or use Move up / Move down) into the order you want before pushing. The pages are joined by a small built-in PDF joiner (pypdf is used instead when FreeCAD's Python has it). An export that fails is reported, and the push itself still stands. When everything is already on the server, Push still offers to upload presentation files (STEP, STL, 3MF, PDF) to the Draft revision that has the source, replacing files of the same name; a released revision is locked, so for that the dialog explains there is nothing to add files to.
 Visibility to customers is set in DesignTrace as for any file. STEP, STL and 3MF exports have been tried in a real FreeCAD on small test documents; PDF export has not.
 
 ## CAD time
@@ -106,6 +112,8 @@ Visibility to customers is set in DesignTrace as for any file. STEP, STL and 3MF
 **Start CAD timer** on a document that is a component, **Stop CAD timer and log time...** when done: the time (editable, in whole
 minutes) and a note are logged on the component's project through DesignTrace, so they roll up to the design. The
 timer survives a FreeCAD restart, and stays running if the server refuses the entry, so nothing is lost. You need the project-time right in DesignTrace.
+
+In the browser, **Open in Dolibarr** (button, or right-click a design, component or revision) opens its page in your web browser, and **Download presentation files...** saves the STEP, STL, 3MF and PDF files of the selected revision (the open or current one when you select the component) to a folder you choose. A file already in that folder with the same content is skipped, and a different file with the same name is never overwritten. The Dolibarr pages are assumed to be at `<server>/custom/designtrace/`.
 
 ## Settings and the API key
 

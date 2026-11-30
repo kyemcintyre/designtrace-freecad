@@ -132,6 +132,33 @@ def references(doc):
     return refs
 
 
+def pick_root(objects):
+    """The object of a document an assembly should link to: the first top-level object that is not FreeCAD's origin (a Body, a
+    shape or a group). None when there is nothing to link."""
+    candidates = [o for o in objects if not str(getattr(o, "TypeId", "")).startswith(("App::Origin", "App::Line", "App::Plane", "App::Placement"))
+                  and not str(getattr(o, "TypeId", "")).startswith("TechDraw::")]
+    return candidates[0] if candidates else None
+
+
+def insert_link(doc, path: str | Path) -> str:
+    """Add an App::Link to the file at `path` (opened if it is not) to `doc`; returns the link's name.
+    Raises ValueError when `doc` already links to that file or the file has nothing to link to."""
+    app = _app()
+    if doc.FileName and Path(path).resolve() == Path(doc.FileName).resolve():
+        raise ValueError("A document cannot be inserted into itself.")
+    if any(r.path and Path(r.path).resolve() == Path(path).resolve() for r in references(doc)):
+        raise ValueError(f"{doc.Label} already links to {Path(path).name}.")
+    other = loaded_document(path) or app.openDocument(str(path))
+    target = pick_root(other.RootObjects)
+    if target is None:
+        raise ValueError(f"{Path(path).name} has nothing to link to.")
+    link = doc.addObject("App::Link", target.Label)
+    link.setLink(target)
+    link.Label = target.Label
+    doc.recompute()
+    return link.Name
+
+
 def loaded_document(path: str | Path):
     """The open document that is this file, or None."""
     want = Path(path).resolve()
@@ -189,22 +216,90 @@ def save_linked_changes(doc) -> list[str]:
 # -- presentation exports --------------------------------------------------------------------------
 
 
-def export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None) -> "Path | list[Path]":
+def _prepare_pdf(doc, out: Path, names: list[str] | None):
+    """Draw each chosen TechDraw page to its own PDF (GUI thread); returns the `finish()` that joins them into `out`."""
+    import shutil
+    import tempfile
+
+    from . import pdfmerge
+    from .exports import ExportError
+
+    by_name = {o.Name: o for o in doc.Objects if o.TypeId == "TechDraw::DrawPage"}
+    if not by_name:
+        raise ExportError("the document has no TechDraw page")
+    chosen = [n for n in (names if names is not None else [n for n, _l in pdf_pages(doc)]) if n in by_name]
+    if not chosen:
+        raise ExportError("no TechDraw page is selected for the PDF")
+    if len(chosen) == 1:
+        import TechDrawGui
+
+        TechDrawGui.exportPageAsPdf(by_name[chosen[0]], str(out))
+        return _nothing
+    import TechDrawGui
+
+    tmp = Path(tempfile.mkdtemp(prefix="designtrace-pdf-"))
+    try:
+        files = []
+        for i, name in enumerate(chosen):
+            path = tmp / f"page-{i:03d}.pdf"
+            TechDrawGui.exportPageAsPdf(by_name[name], str(path))
+            files.append(path)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+    def finish() -> None:
+        try:
+            if not all(f.is_file() and f.stat().st_size for f in files):
+                raise ExportError("a TechDraw page was not written to PDF")
+            try:
+                pdfmerge.merge(files, out)
+            except pdfmerge.MergeError as exc:
+                raise ExportError(str(exc)) from None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    return finish
+
+
+def pdf_pages(doc) -> list[tuple[str, str]]:
+    """The TechDraw pages of a document as (object name, label), in the order of the tree view (groups walked in place)."""
+    found: list = []
+
+    def walk(objs) -> None:
+        for o in objs:
+            if o.TypeId == "TechDraw::DrawPage":
+                found.append(o)
+            group = getattr(o, "Group", None)
+            if isinstance(group, (list, tuple)):
+                walk(group)
+
+    walk(doc.RootObjects)
+    seen = {o.Name for o in found}
+    found += [o for o in doc.Objects if o.TypeId == "TechDraw::DrawPage" and o.Name not in seen]   # any the walk did not reach
+    return [(o.Name, o.Label) for o in found]
+
+
+def export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None, pages: list[str] | None = None) -> "Path | list[Path]":
     """Write the open document's STEP, STL, 3MF or PDF (its first TechDraw page) into `outdir`; raises ExportError.
     Returns the file, or the list of files when split into one per part."""
-    jobs = prepare_export(source, fmt, outdir, split)
+    jobs = prepare_export(source, fmt, outdir, split, pages)
     for _target, finish in jobs:
         finish()
     return jobs[0][0] if len(jobs) == 1 else [t for t, _ in jobs]
 
 
-def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None) -> "list[tuple[Path, Callable[[], None]]]":
+def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool | None = None,
+                   pages: list[str] | None = None) -> "list[tuple[Path, Callable[[], None]]]":
     """The part of an export that needs FreeCAD (run on the GUI thread): reads the document and returns, for each file to make,
     its path and a `finish()` that completes it. For a 3MF the slow pure-Python part (merging vertices, writing the file) is in
     `finish()`, so a push can run it off the GUI thread; the other formats are written here and `finish()` does nothing.
 
     With `split` (default: the remembered setting, chosen in the Push dialog), a STEP, STL or 3MF is one file for every part found
-    (`<source>-<part>.<fmt>`), so a component can carry several; otherwise one file."""
+    (`<source>-<part>.<fmt>`), so a component can carry several; otherwise one file.
+
+    A PDF has one page per TechDraw page: those named in `pages`, in that order (default: all of them, in tree order). Each page is
+    drawn here and the pages are joined in `finish()`."""
     from . import config
     from .exports import ExportError, export_path
 
@@ -213,13 +308,7 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
         raise ExportError("the document is not open in FreeCAD, so it cannot be exported")
     out = export_path(source, fmt, outdir)
     if fmt == "pdf":
-        pages = [o for o in doc.Objects if o.TypeId == "TechDraw::DrawPage"]
-        if not pages:
-            raise ExportError("the document has no TechDraw page")
-        import TechDrawGui
-
-        TechDrawGui.exportPageAsPdf(pages[0], str(out))
-        return [(out, _nothing)]
+        return [(out, _prepare_pdf(doc, out, pages))]
     objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
     if not objs:
         raise ExportError("nothing visible to export")

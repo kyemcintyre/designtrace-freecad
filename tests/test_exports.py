@@ -24,12 +24,18 @@ class ExportsTest(unittest.TestCase):
             def upload_revision_file(self, rid, path, role):
                 import hashlib
                 self.sent.append((rid, Path(path).name, role))
-                return {"filename": Path(path).name, "sha256": self.sha or hashlib.sha256(Path(path).read_bytes()).hexdigest()}
+                return {"file_id": 7, "filename": Path(path).name, "sha256": self.sha or hashlib.sha256(Path(path).read_bytes()).hexdigest()}
         with tempfile.TemporaryDirectory() as d:
             p = Path(d, "PRT-0001-a.step"); p.write_bytes(b"step data")
             c = C()
             self.assertEqual(exports.upload(c, 5, p), "PRT-0001-a.step")
             self.assertEqual(c.sent, [(5, "PRT-0001-a.step", "presentation")])
+            seen = []
+            c.set_file_visibility = lambda fid, vis: seen.append((fid, vis))
+            exports.upload(c, 5, p, "now")
+            self.assertEqual(seen, [(7, "now")])
+            exports.upload(c, 5, p, "now", role="production")   # production files stay hidden: no visibility call
+            self.assertEqual(seen, [(7, "now")])
             with self.assertRaises(exports.ExportError):
                 exports.upload(C("0" * 64), 5, p)
             empty = Path(d, "x.step"); empty.write_bytes(b"")

@@ -359,7 +359,7 @@ class PushResult:
 
 
 def execute_push(plan: PushPlan, client: api.Client, manifest: Manifest | None = None, description: str = "",
-                 eco_id: int | None = None) -> PushResult:
+                 eco_id: int | None = None, details: dict[str, str] | None = None) -> PushResult:
     """Create the Draft revision if needed, upload the file, check the server's SHA-256 against ours and record it."""
     if not plan.will_push:
         raise SyncError(plan.blocked or plan.unchanged or "Nothing to push")
@@ -367,7 +367,7 @@ def execute_push(plan: PushPlan, client: api.Client, manifest: Manifest | None =
     if plan.target is not None:
         rev_id, rev_ref = plan.target.id, plan.target.ref
     else:
-        made = client.create_revision(plan.component.id, eco_id, description)
+        made = client.create_revision(plan.component.id, eco_id, description, **(details or {}))
         rev_id, rev_ref, created = int(made["id"]), str(made["ref"]), True
     reply = client.upload_revision_file(rev_id, plan.path, "source")
     sha = str(reply.get("sha256", "")).lower()

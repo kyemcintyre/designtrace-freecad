@@ -141,7 +141,8 @@ class PushCommand:
         pushed = docs.read_binding(FreeCAD.ActiveDocument) if FreeCAD.ActiveDocument is not None else None   # before the push: the design of the document being pushed
         results = ui_create.push_document(_settings(), FreeCADGui.getMainWindow())
         if results:
-            _message("pushed " + ", ".join(f"{r.component_ref} -> {r.revision_ref}" for r in results))
+            verb = "pushed" if any(r.pushed_file or r.links_synced is not None for r in results) else "uploaded files for"
+            _message(f"{verb} " + ", ".join(f"{r.component_ref} -> {r.revision_ref}" for r in results))
             refresh_browser(pushed.design_id if pushed is not None else None)
 
 

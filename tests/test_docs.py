@@ -114,5 +114,135 @@ class TupleLinkTest(unittest.TestCase):
         self.assertEqual(got, [child, child])
 
 
+class PdfPagesTest(unittest.TestCase):
+    def obj(self, name, type_id="TechDraw::DrawPage", group=None):
+        o = types.SimpleNamespace(Name=name, Label=name.lower(), TypeId=type_id)
+        if group is not None:
+            o.Group = group
+        return o
+
+    def test_pages_in_tree_order_with_groups_and_strays(self):
+        p1, p2, p3, stray = self.obj("P1"), self.obj("P2"), self.obj("P3"), self.obj("Stray")
+        folder = self.obj("Folder", "App::DocumentObjectGroup", [p2, self.obj("Box", "Part::Box")])
+        doc = types.SimpleNamespace(RootObjects=[p1, folder, p3], Objects=[p3, p2, p1, stray])
+        self.assertEqual([n for n, _l in docs.pdf_pages(doc)], ["P1", "P2", "P3", "Stray"])
+        self.assertEqual(docs.pdf_pages(doc)[0], ("P1", "p1"))
+
+
+class PreparePdfTest(unittest.TestCase):
+    """PDF export with a fake TechDrawGui: each page is drawn to its own file, then joined in finish()."""
+
+    def setUp(self):
+        import os
+        import tempfile
+        from unittest import mock
+
+        from tests.test_pdfmerge import make_pdf
+
+        self.make_pdf = make_pdf
+        self.out = tempfile.TemporaryDirectory()
+        self.pages = [types.SimpleNamespace(Name=n, Label=n.lower(), TypeId="TechDraw::DrawPage") for n in ("P1", "P2", "P3")]
+        self.doc = types.SimpleNamespace(RootObjects=list(self.pages), Objects=list(self.pages))
+        self.drawn, self.temp_dirs, self.fail_on = [], [], None
+        outer = self
+
+        def export_page(page, path):
+            if page.Name == outer.fail_on:
+                raise RuntimeError("TechDraw failed")
+            outer.drawn.append(page.Name)
+            Path(path).write_bytes(outer.make_pdf([page.Label.upper()]))
+
+        real_mkdtemp = __import__("tempfile").mkdtemp
+
+        def mkdtemp(*a, **k):
+            d = real_mkdtemp(*a, **k)
+            outer.temp_dirs.append(d)
+            return d
+
+        self.os = os
+        patches = [mock.patch.dict(sys.modules, {"TechDrawGui": types.SimpleNamespace(exportPageAsPdf=export_page)}),
+                   mock.patch.object(docs, "loaded_document", lambda p: self.doc),
+                   mock.patch("tempfile.mkdtemp", mkdtemp)]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.out.cleanup)
+
+    def export(self, pages=None):
+        jobs = docs.prepare_export("/w/DRW-0001-x.FCStd", "pdf", self.out.name, None, pages)
+        for _t, finish in jobs:
+            finish()
+        return jobs[0][0]
+
+    def test_all_pages_in_tree_order_by_default(self):
+        out = self.export()
+        data = out.read_bytes()
+        self.assertEqual(self.drawn, ["P1", "P2", "P3"])
+        self.assertIn(b"/Count 3", data)
+        self.assertLess(data.index(b"(P1 "), data.index(b"(P2 "))
+        self.assertLess(data.index(b"(P2 "), data.index(b"(P3 "))
+
+    def test_chosen_pages_in_the_chosen_order(self):
+        data = self.export(["P3", "P1"]).read_bytes()
+        self.assertEqual(self.drawn, ["P3", "P1"])
+        self.assertIn(b"/Count 2", data)
+        self.assertLess(data.index(b"(P3 "), data.index(b"(P1 "))
+        self.assertNotIn(b"(P2 ", data)
+
+    def test_one_page_is_written_directly(self):
+        out = self.export(["P2"])
+        self.assertEqual(self.drawn, ["P2"])
+        self.assertEqual(out.read_bytes(), self.make_pdf(["P2"]))
+        self.assertEqual(self.temp_dirs, [])
+
+    def test_temporary_pages_are_removed_after_joining(self):
+        self.export()
+        self.assertEqual(len(self.temp_dirs), 1)
+        self.assertFalse(self.os.path.exists(self.temp_dirs[0]))
+
+    def test_unknown_names_are_dropped_and_nothing_left_is_an_error(self):
+        from designtrace_fc.exports import ExportError
+
+        self.export(["Gone", "P2", "Gone2"])
+        self.assertEqual(self.drawn, ["P2"])
+        with self.assertRaises(ExportError):
+            self.export(["Gone"])
+        with self.assertRaises(ExportError):
+            self.export([])
+
+    def test_a_page_that_fails_to_draw_cleans_up_and_raises(self):
+        self.fail_on = "P2"
+        with self.assertRaises(RuntimeError):
+            self.export()
+        self.assertFalse(any(self.os.path.exists(d) for d in self.temp_dirs))
+
+    def test_a_joiner_failure_is_an_export_error_and_cleans_up(self):
+        from unittest import mock
+
+        from designtrace_fc import pdfmerge
+        from designtrace_fc.exports import ExportError
+
+        with mock.patch.object(pdfmerge, "merge", side_effect=pdfmerge.MergeError("cannot join")):
+            with self.assertRaises(ExportError):
+                self.export()
+        self.assertFalse(any(self.os.path.exists(d) for d in self.temp_dirs))
+
+    def test_no_techdraw_page_is_an_error(self):
+        from designtrace_fc.exports import ExportError
+
+        self.doc.Objects, self.doc.RootObjects = [], []
+        with self.assertRaises(ExportError):
+            self.export()
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class InsertLinkTest(unittest.TestCase):
+    def test_pick_root_skips_the_origin_and_drawings(self):
+        o = lambda t, n="x": types.SimpleNamespace(TypeId=t, Label=n)
+        self.assertIsNone(docs.pick_root([]))
+        self.assertIsNone(docs.pick_root([o("App::Origin"), o("TechDraw::DrawPage")]))
+        body = o("PartDesign::Body", "Body")
+        self.assertIs(docs.pick_root([o("App::Origin"), body, o("Part::Box")]), body)

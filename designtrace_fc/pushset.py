@@ -71,6 +71,12 @@ class SetItem:
     def active(self) -> bool:
         return self.plan.will_push or self.links_only
 
+    @property
+    def export_target(self) -> model.RevisionInfo | None:
+        """The Draft that already has this file: presentation files can still be added to it (a released revision is locked)."""
+        t = self.plan.target
+        return t if t is not None and self.plan.unchanged and not self.plan.blocked and t.status == 0 else None
+
 
 @dataclass
 class PushSet:
@@ -98,6 +104,42 @@ class SetResult:
 
 def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Manifest, overviews: Overviews,
              get_refs: Callable[[Path], list[links.Reference] | None]) -> PushSet:
+    return plan_many([(root_path, root)], manifest, overviews, get_refs)
+
+
+def changed_entries(overview: model.DesignOverview, manifest: sync.Manifest) -> list[tuple[Path, model.ComponentInfo]]:
+    """The components of this design whose local file differs from what was last pulled or pushed, in tree order (path, component)."""
+    out = []
+    seen: set[int] = set()
+    for _depth, comp, _link in overview.walk():
+        if comp.id in seen or comp.external:
+            continue
+        seen.add(comp.id)
+        entry = next((e for e in manifest.entries.values() if e.component_id == comp.id), None)
+        if entry is None:
+            continue
+        path = manifest.workdir / entry.path
+        if path.is_file() and sync.file_sha256(path) != entry.sha256:
+            out.append((path, comp))
+    return out
+
+
+def split_blocked(roots: list[tuple[str | Path, model.ComponentInfo]]) -> tuple[list[tuple[str | Path, model.ComponentInfo]], list[str]]:
+    """Roots that can be pushed, and a note for each that cannot (its revision is in review, say): one of them does not stop the rest."""
+    ok, notes = [], []
+    for path, comp in roots:
+        blocked = sync.plan_push(comp, Path(path)).blocked
+        if blocked:
+            notes.append(f"{comp.ref} was left out: {blocked}")
+        else:
+            ok.append((path, comp))
+    return ok, notes
+
+
+def plan_many(roots: list[tuple[str | Path, model.ComponentInfo]], manifest: sync.Manifest, overviews: Overviews,
+              get_refs: Callable[[Path], list[links.Reference] | None]) -> PushSet:
+    """One set for several roots (everything changed in a design): each root and the changed files below it, children before parents,
+    every component once."""
     result = PushSet()
     done: set[int] = set()
 
@@ -141,13 +183,15 @@ def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Ma
         done.add(comp.id)
         result.items.append(item)
 
-    visit(Path(root_path), root, ())
+    for root_path, root in roots:
+        visit(Path(root_path), root, ())
     return result
 
 
 def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, description: str = "", eco_id: int | None = None,
                 progress: Callable[[int, int, str], None] | None = None, formats: list[str] | None = None,
-                exporter: exports.Exporter | None = None) -> list[SetResult]:
+                exporter: exports.Exporter | None = None, details: dict[str, str] | None = None, visibility: str = "") -> list[SetResult]:
+    """`details` (material, process, machine) and `eco_id` go on the revisions this push creates; `visibility` on the presentation files."""
     if pset.problems:
         raise sync.SyncError(pset.problems[0])
     todo = [i for i in pset.items if i.active]
@@ -157,7 +201,7 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
             progress(n, len(todo), item.component.ref)
         pushed = item.plan.will_push
         if pushed:
-            res = sync.execute_push(item.plan, client, manifest, description, eco_id)
+            res = sync.execute_push(item.plan, client, manifest, description, eco_id, details)
             rev_id, rev_ref, created = res.revision_id, res.revision_ref, res.created_revision
         else:
             rev_id, rev_ref, created = item.plan.target.id, item.plan.target.ref, False
@@ -171,15 +215,50 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
                 client.sync_children(rev_id, links.payload(wanted))
                 synced = len(wanted)
         result = SetResult(item.path, item.component.ref, rev_ref, created, pushed, synced)
-        wanted_formats = exports.formats_for(item.component.type, formats or [])
-        if pushed and exporter is not None and wanted_formats:
-            with tempfile.TemporaryDirectory(prefix="designtrace-export-") as tmp:
-                for fmt in wanted_formats:
-                    try:
-                        for written in exports.as_list(exporter(item.path, fmt, Path(tmp))):
-                            result.exported.append(exports.upload(client, rev_id, written))
-                    except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
-                        result.export_errors.append(f"{fmt.upper()}: {exc}")
+        if pushed or item.export_target is not None:   # a Draft that already has its source (links only) takes the files too
+            _export_item(item, rev_id, client, formats, exporter, result, visibility)
+        out.append(result)
+    if progress:
+        progress(len(todo), len(todo), "")
+    return out
+
+
+def _export_item(item: SetItem, rev_id: int, client: api.Client, formats: list[str] | None, exporter: exports.Exporter | None,
+                 result: SetResult, visibility: str = "") -> None:
+    """Make the wanted presentation files of this document and upload them to the revision; failures are listed, not raised."""
+    wanted = exports.formats_for(item.component.type, formats or [])
+    if exporter is None or not wanted:
+        return
+    with tempfile.TemporaryDirectory(prefix="designtrace-export-") as tmp:
+        for fmt in wanted:
+            try:
+                for written in exports.as_list(exporter(item.path, fmt, Path(tmp))):
+                    result.exported.append(exports.upload(client, rev_id, written, visibility))
+            except exports.VisibilityError as exc:   # the file is there, only its visibility is not as chosen
+                result.exported.append(exc.name)
+                result.export_errors.append(f"{fmt.upper()}: {exc}")
+            except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
+                result.export_errors.append(f"{fmt.upper()}: {exc}")
+
+
+def exportable(pset: PushSet) -> list[SetItem]:
+    """Items whose source is already on the server in a Draft: nothing to push, but presentation files can be uploaded."""
+    return [i for i in pset.items if i.export_target is not None]
+
+
+def export_unchanged(pset: PushSet, client: api.Client, formats: list[str], exporter: exports.Exporter,
+                     progress: Callable[[int, int, str], None] | None = None, visibility: str = "") -> list[SetResult]:
+    """Upload presentation files to the Drafts that already have their source (same-named files are replaced)."""
+    if pset.problems:
+        raise sync.SyncError(pset.problems[0])
+    todo = exportable(pset)
+    out: list[SetResult] = []
+    for n, item in enumerate(todo):
+        if progress:
+            progress(n, len(todo), item.component.ref)
+        target = item.export_target
+        result = SetResult(item.path, item.component.ref, target.ref, False, False, None)
+        _export_item(item, target.id, client, formats, exporter, result, visibility)
         out.append(result)
     if progress:
         progress(len(todo), len(todo), "")

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from designtrace_fc import exports, links, model, pushset, sync
+from designtrace_fc import api, exports, links, model, pushset, sync
 from tests.test_sync import comp, f, link, rev
 
 R = links.Reference
@@ -25,15 +25,18 @@ class FakeClient:
                   "drawings": 0, "needs": {}, "needs_action": False} for i, o in self.ov.items() if q in o["ref"]]
         return {"total": len(items), "page": 0, "limit": limit, "items": items}
 
-    def create_revision(self, component_id, eco_id=None, description=""):
+    def create_revision(self, component_id, eco_id=None, description="", **details):
         self.next_rev += 1
-        self.calls.append(("create_revision", component_id, description))
+        self.calls.append(("create_revision", component_id, description) + ((eco_id, details) if (eco_id or details) else ()))
         return {"id": self.next_rev, "ref": f"C{component_id}-N", "rev": "N"}
 
     def upload_revision_file(self, revision_id, path, role=""):
         data = Path(path).read_bytes()
         self.calls.append(("upload", revision_id, Path(path).name))
         return {"file_id": revision_id, "filename": Path(path).name, "sha256": sha(data), "filesize": len(data)}
+
+    def set_file_visibility(self, file_id, visibility):
+        self.calls.append(("visibility", file_id, visibility))
 
     def sync_children(self, revision_id, children):
         self.calls.append(("sync", revision_id, children))
@@ -92,6 +95,28 @@ class PushSetTest(unittest.TestCase):
         self.assertEqual(children, [{"child_revision_id": 601, "type": "uses", "qty": 1.0}])
         self.assertEqual([(r.component_ref, r.created_revision, r.pushed_file, r.links_synced) for r in results],
                          [("PRT-0001", True, True, None), ("ASM-0001", False, True, 1)])
+
+    def test_plan_many_lists_each_component_once_children_first(self):
+        self.build()
+        pset = pushset.plan_many([(self.asm, self.root), (self.part, self.ovs.component("DSN-0001", 11))], self.m, self.ovs,
+                                 lambda p: self.refs(Path(p)))
+        self.assertEqual([i.component.ref for i in pset.items], ["PRT-0001", "ASM-0001"])
+        solo = pushset.plan_many([(self.part, self.ovs.component("DSN-0001", 11))], self.m, self.ovs, lambda p: [])
+        self.assertEqual([i.component.ref for i in solo.items], ["PRT-0001"])
+
+    def test_a_blocked_root_is_left_out_with_a_note(self):
+        self.build(asm_status=1)   # the assembly's revision is in review: it cannot be changed
+        asm, part = self.ovs.component("DSN-0001", 10), self.ovs.component("DSN-0001", 11)
+        ok, notes = pushset.split_blocked([(self.asm, asm), (self.part, part)])
+        self.assertEqual([c.ref for _p, c in ok], ["PRT-0001"])
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(notes[0].startswith("ASM-0001 was left out"))
+
+    def test_details_and_eco_go_on_the_revisions_the_push_creates(self):
+        self.build()
+        pushset.execute_set(self.plan(), self.client, self.m, "notes", 4, details={"material": "PETG"})
+        made = [c for c in self.client.calls if c[0] == "create_revision"]
+        self.assertEqual(made, [("create_revision", 11, "notes", 4, {"material": "PETG"})])
 
     def test_unchanged_child_is_not_pushed_and_is_pinned_where_it_was(self):
         self.build(part_changed=False)
@@ -189,12 +214,81 @@ class PushSetTest(unittest.TestCase):
         uploads = [c[2] for c in self.client.calls if c[0] == "upload"]
         self.assertEqual(uploads.count("PRT-0001-a.FCStd"), 1)   # still one source file
 
-    def test_no_exports_for_a_links_only_item_or_without_formats(self):
+    def test_a_links_only_draft_takes_the_files_too_but_nothing_without_formats(self):
         self.build(part_changed=False)
         self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
-        pushset.execute_set(self.plan(), self.client, self.m, formats=["step"], exporter=lambda *a: self.fail("exported"))
+        pset = self.plan()
+        self.assertTrue(pset.items[0].links_only)
+        self.assertEqual(pset.items[0].export_target.id, 100)
+        results = pushset.execute_set(pset, self.client, self.m, formats=["step"], exporter=self.fake_exporter)
+        self.assertEqual(results[0].exported, ["ASM-0001-top.step"])
+        self.assertIn(("upload", 100, "ASM-0001-top.step"), self.client.calls)
         self.build()
         pushset.execute_set(self.plan(), self.client, self.m, exporter=lambda *a: self.fail("exported"))
+
+    def in_sync(self, asm_status):
+        self.build(asm_status=asm_status, part_changed=False)
+        self.local("ASM-0001-top.FCStd", b"asm v1", 10, "ASM-0001", 100)
+        self.refs = lambda path: []
+        return self.plan()
+
+    def fake_exporter(self, source, fmt, outdir):
+        out = exports.export_path(source, fmt, outdir)
+        out.write_bytes(f"{fmt} of {source.name}".encode())
+        return out
+
+    def test_presentation_files_can_be_added_to_a_draft_that_is_in_sync(self):
+        pset = self.in_sync(asm_status=0)
+        self.assertFalse(pset.ready)
+        self.assertEqual([i.component.ref for i in pushset.exportable(pset)], ["ASM-0001"])
+        results = pushset.export_unchanged(pset, self.client, ["step", "pdf"], self.fake_exporter)   # pdf does not apply to an assembly
+        self.assertEqual([(r.component_ref, r.revision_ref, r.exported, r.pushed_file) for r in results],
+                         [("ASM-0001", "X-A", ["ASM-0001-top.step"], False)])
+        self.assertEqual(self.client.calls, [("upload", 100, "ASM-0001-top.step")])   # no new revision, the source is not sent again
+
+    def test_visibility_is_set_on_each_uploaded_file(self):
+        pset = self.in_sync(asm_status=0)
+        pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="on_completion")
+        self.assertEqual(self.client.calls, [("upload", 100, "ASM-0001-top.step"), ("visibility", 100, "on_completion")])
+
+    def test_a_visibility_failure_keeps_the_file_listed_and_reports_it(self):
+        pset = self.in_sync(asm_status=0)
+
+        def deny(file_id, visibility):
+            raise api.ApiError(403, "no right")
+
+        self.client.set_file_visibility = deny
+        results = pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="now")
+        self.assertEqual(results[0].exported, ["ASM-0001-top.step"])
+        self.assertIn("visibility was not set", results[0].export_errors[0])
+
+    def test_a_reply_without_file_id_is_reported_not_crashed(self):
+        pset = self.in_sync(asm_status=0)
+        orig = self.client.upload_revision_file
+        self.client.upload_revision_file = lambda *a, **k: {k2: v for k2, v in orig(*a, **k).items() if k2 != "file_id"}
+        results = pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="now")
+        self.assertIn("visibility was not set", results[0].export_errors[0])
+
+    def test_no_visibility_call_without_a_choice(self):
+        pset = self.in_sync(asm_status=0)
+        pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter)
+        self.assertNotIn("visibility", [c[0] for c in self.client.calls])
+
+    def test_a_released_revision_in_sync_has_nowhere_to_add_files(self):
+        pset = self.in_sync(asm_status=2)
+        self.assertFalse(pset.ready)
+        self.assertEqual(pushset.exportable(pset), [])
+        self.assertEqual(pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter), [])
+        self.assertEqual(self.client.calls, [])
+
+    def test_failed_export_is_reported_when_adding_files(self):
+        pset = self.in_sync(asm_status=0)
+
+        def failing(source, fmt, outdir):
+            raise exports.ExportError("no solids")
+
+        results = pushset.export_unchanged(pset, self.client, ["step"], failing)
+        self.assertEqual(results[0].export_errors, ["STEP: no solids"])
 
     def test_removed_reference_removes_the_link(self):
         self.build(part_changed=False, asm_links=[link(1, 110, 11), link(2, 130, 13)])

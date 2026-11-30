@@ -204,6 +204,15 @@ class Settings:
         value = value.strip()
         self.store.set_string("WorkFolder", os.path.abspath(os.path.expanduser(value)) if value else "")
 
+    @property
+    def download_folder(self) -> str:
+        """Where the browser's "Download presentation files" last saved (default: the Downloads folder)."""
+        return self.store.get_string("DownloadFolder", "") or os.path.join(os.path.expanduser("~"), "Downloads")
+
+    @download_folder.setter
+    def download_folder(self, value: str) -> None:
+        self.store.set_string("DownloadFolder", os.path.abspath(os.path.expanduser(value.strip())) if value.strip() else "")
+
     # -- browser auto-refresh ----------------------------------------------------------------
 
     REFRESH_CHOICES = (15, 30, 60, 120)   # minutes
@@ -238,6 +247,18 @@ class Settings:
     @split_exports.setter
     def split_exports(self, value: bool) -> None:
         self.store.set_bool("SplitExports", bool(value))
+
+    @property
+    def file_visibility(self) -> str:
+        """What customers may see of uploaded presentation files: '' (the server's default), 'hidden', 'now' or 'on_completion'."""
+        value = self.store.get_string("FileVisibility", "")
+        return value if value in ("hidden", "now", "on_completion") else ""
+
+    @file_visibility.setter
+    def file_visibility(self, value: str) -> None:
+        if value not in ("", "hidden", "now", "on_completion"):
+            raise ValueError("Visibility must be hidden, now or on_completion.")
+        self.store.set_string("FileVisibility", value)
 
     @property
     def include_hardware(self) -> bool:
