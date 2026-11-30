@@ -155,13 +155,14 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def flate_pdf(content: bytes, extra_dict: bytes = b"") -> bytes:
+def flate_pdf(content: bytes, extra_dict: bytes = b"", compress: bool = True) -> bytes:
     import zlib
 
-    stream = zlib.compress(content)
+    stream = zlib.compress(content) if compress else content
+    flt = b"/Filter /FlateDecode " if compress else b""
     objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 100 100] /Resources << >> >>",
-            b"<< /Filter /FlateDecode " + extra_dict + f"/Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"]
+            b"<< " + flt + extra_dict + f"/Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"]
     out, offsets = b"%PDF-1.4\n", []
     for i, body in enumerate(objs, 1):
         offsets.append(len(out))
@@ -194,6 +195,22 @@ class RepairTest(unittest.TestCase):
         self.assertTrue(changed)
         self.assertEqual(page_content(out), b"q\n/CSp CS\n0 0 0 SCN\n1 w\n/CSp CS\n3.5 w\n0 0 m\n10 10 l\nS\nQ\n")
         self.assertIn(b"/Count 1", pdfmerge.join([out]))   # still a PDF the joiner can read
+
+    def test_an_uncompressed_content_stream_is_repaired_too(self):
+        changed, out = self.repaired(flate_pdf(b"q\nSCN\nQ\n", compress=False))
+        self.assertTrue(changed)
+        self.assertIn(b"stream\nq\nQ\n\nendstream", out)
+
+    def test_a_write_failure_leaves_the_file_alone(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "a.pdf")
+            data = flate_pdf(self.BAD)
+            p.write_bytes(data)
+            with mock.patch.object(Path, "write_bytes", side_effect=OSError("disk full")):
+                self.assertFalse(pdfmerge.repair(p))
+            self.assertEqual(p.read_bytes(), data)
 
     def test_a_good_file_is_not_rewritten(self):
         data = flate_pdf(b"q\n0 0 0 SCN\n1 0 0 rg\nQ\n")

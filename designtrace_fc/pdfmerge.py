@@ -61,8 +61,15 @@ def repair(path: str | Path) -> bool:
     if not fixed:
         return False
     tmp = path.with_name(path.name + ".fixed")
-    tmp.write_bytes(out)
-    tmp.replace(path)
+    try:
+        tmp.write_bytes(out)
+        tmp.replace(path)
+    except OSError:   # a full disk or a locked file must not fail an export that already worked
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
     return True
 
 
@@ -71,7 +78,12 @@ _BARE_COLOUR = re.compile(rb"(?m)^[ \t]*(?:SCN|scn|SC|sc)[ \t]*(?:\r?\n|\Z)")
 
 def _repair_content(text: bytes, stream: bytes) -> tuple[bytes, bytes] | None:
     """(dict text, stream) with operand-less colour operators removed from a Flate page-content stream, or None when there is nothing to fix."""
-    if b"/FlateDecode" not in text or b"/DecodeParms" in text or b"/FlateDecode" in text.replace(b"/FlateDecode", b"", 1):
+    if b"/DecodeParms" in text:
+        return None
+    if b"/Filter" not in text:   # not compressed (another writer, or a PDF that was saved uncompressed)
+        cleaned = _BARE_COLOUR.sub(b"", stream)
+        return (text, cleaned) if cleaned != stream else None
+    if b"/FlateDecode" not in text or b"/FlateDecode" in text.replace(b"/FlateDecode", b"", 1):
         return None
     try:
         raw = zlib.decompress(stream)
