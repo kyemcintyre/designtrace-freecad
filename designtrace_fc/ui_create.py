@@ -260,9 +260,13 @@ def describe_set(pset: pushset.PushSet) -> str:
     return "\n\n".join(blocks)
 
 
+VISIBILITY_CHOICES = [("", "Server default"), ("hidden", "Hidden"), ("now", "Visible now"), ("on_completion", "Visible on completion")]
+
+
 class PushDialog(QtWidgets.QDialog):
     def __init__(self, pset: pushset.PushSet, parent=None, formats: list[str] | None = None, split: bool = False,
-                 pages: dict[str, list[tuple[str, str]]] | None = None, upload_only: bool = False):
+                 pages: dict[str, list[tuple[str, str]]] | None = None, upload_only: bool = False,
+                 ecos: list[dict] | None = None, visibility: str = ""):
         """`pages` maps a drawing document's path to its TechDraw pages as (name, label) in tree order: they are listed under the PDF
         box to choose and reorder, for each document with more than one."""
         super().__init__(parent)
@@ -279,6 +283,7 @@ class PushDialog(QtWidgets.QDialog):
         if not upload_only and any(i.plan.new_revision for i in pset.items):
             layout.addWidget(QtWidgets.QLabel("Change notes for the new revisions"))
             layout.addWidget(self.notes)
+            self._add_details(layout, ecos or [])
         self.format_boxes: dict[str, QtWidgets.QCheckBox] = {}
         kinds = {i.component.type for i in (pushset.exportable(pset) if upload_only else pset.items) if upload_only or i.plan.will_push or i.export_target is not None}
         shown = [f for f in exports.ALL_FORMATS if any(f in exports.formats_for(k, list(exports.ALL_FORMATS)) for k in kinds)]
@@ -290,6 +295,17 @@ class PushDialog(QtWidgets.QDialog):
                 box.setChecked(fmt in (formats or []))
                 self.format_boxes[fmt] = box
                 row.addWidget(box)
+            row.addStretch(1)
+            layout.addLayout(row)
+        self.visibility_box = None
+        if shown:
+            row = QtWidgets.QHBoxLayout()
+            row.addWidget(QtWidgets.QLabel("Customer can see these files:"))
+            self.visibility_box = QtWidgets.QComboBox()
+            for value, label in VISIBILITY_CHOICES:
+                self.visibility_box.addItem(label, value)
+            self.visibility_box.setCurrentIndex(max(0, self.visibility_box.findData(visibility)))
+            row.addWidget(self.visibility_box)
             row.addStretch(1)
             layout.addLayout(row)
         self.split_box = None
@@ -312,6 +328,34 @@ class PushDialog(QtWidgets.QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.setMinimumSize(460, 300)
+
+    def _add_details(self, layout, ecos: list[dict]) -> None:
+        """Material, process, machine and change order for the revisions this push creates (the API only takes them at creation)."""
+        group = QtWidgets.QGroupBox("Revision details (optional)")
+        form = QtWidgets.QFormLayout(group)
+        self.material, self.process, self.machine = (QtWidgets.QLineEdit() for _ in range(3))
+        form.addRow("Material", self.material)
+        form.addRow("Process", self.process)
+        form.addRow("Machine", self.machine)
+        self.eco_box = QtWidgets.QComboBox()
+        self.eco_box.addItem("None", 0)
+        for eco in ecos:
+            self.eco_box.addItem(f"{eco.get('ref', '')}  {eco.get('summary', '')}".strip(), int(eco["id"]))
+        form.addRow("Change order", self.eco_box)
+        layout.addWidget(group)
+
+    def revision_details(self) -> dict[str, str]:
+        """Material, process and machine entered (empty ones left out)."""
+        if not hasattr(self, "material"):
+            return {}
+        values = {"material": self.material.text(), "process": self.process.text(), "machine": self.machine.text()}
+        return {k: v.strip() for k, v in values.items() if v.strip()}
+
+    def chosen_eco(self) -> int | None:
+        return (self.eco_box.currentData() or None) if hasattr(self, "eco_box") else None
+
+    def chosen_visibility(self) -> str:
+        return (self.visibility_box.currentData() or "") if self.visibility_box is not None else ""
 
     def _add_page_chooser(self, layout, path: str, ref: str, found: list[tuple[str, str]]) -> None:
         group = QtWidgets.QGroupBox(f"Pages of the {ref} PDF (tick to include, drag or use the buttons to reorder)")
@@ -387,7 +431,8 @@ def _upload_only(settings: config.Settings, parent, client, pset: pushset.PushSe
             "There is no Draft revision to add presentation files to: files of a released revision are locked. "
             "Change the document and push to start a new revision, or unlock the revision in DesignTrace.")
         return None
-    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset, upload_only=True), upload_only=True)
+    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset, upload_only=True), upload_only=True,
+                     visibility=settings.file_visibility)
     if not dlg.format_boxes:
         QtWidgets.QMessageBox.information(parent, "DesignTrace", "Nothing to push, and no presentation format applies to this component.")
         return None
@@ -400,8 +445,10 @@ def _upload_only(settings: config.Settings, parent, client, pset: pushset.PushSe
     settings.export_formats = formats
     if dlg.split_box is not None:
         settings.split_exports = dlg.chosen_split()
+    settings.file_visibility = dlg.chosen_visibility()
     results = run_call(parent, pushset.export_unchanged, pset, client, formats,
-                       functools.partial(_export_off_gui, split=dlg.chosen_split(), pages=dlg.chosen_pages()))
+                       functools.partial(_export_off_gui, split=dlg.chosen_split(), pages=dlg.chosen_pages()),
+                       visibility=dlg.chosen_visibility())
     if results is not None:
         lines = []
         for r in results:
@@ -465,18 +512,23 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
         if component is None:
             raise sync.SyncError(f"{b.component_ref} is no longer in {b.design_ref} on the server")
         manifest = sync.Manifest.load(work_folder, client.base_url)
-        return manifest, pushset.plan_set(path, component, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p)))
+        try:
+            ecos = client.staff_open_ecos()
+        except Exception:  # the ECO list is a convenience: pushing works without it
+            ecos = []
+        return manifest, pushset.plan_set(path, component, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p))), ecos
 
     built = run_call(parent, build)
     if built is None:
         return None
-    manifest, pset = built
+    manifest, pset, ecos = built
     if pset.problems:
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", "Cannot push yet:\n\n" + "\n".join(pset.problems))
         return None
     if not pset.ready:
         return _upload_only(settings, parent, client, pset, b)
-    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset))
+    dlg = PushDialog(pset, parent, settings.export_formats, settings.split_exports, _drawing_pages(pset),
+                     ecos=ecos, visibility=settings.file_visibility)
     if not dlg.exec():
         return None
     formats = dlg.chosen_formats()
@@ -486,8 +538,11 @@ def push_document(settings: config.Settings, parent) -> list[sync.PushResult] | 
         settings.export_formats = formats
     if dlg.split_box is not None:
         settings.split_exports = split
-    results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(),
-                       formats=formats, exporter=functools.partial(_export_off_gui, split=split, pages=pages))
+    if dlg.visibility_box is not None:
+        settings.file_visibility = dlg.chosen_visibility()
+    results = run_call(parent, pushset.execute_set, pset, client, manifest, dlg.notes.toPlainText().strip(), dlg.chosen_eco(),
+                       formats=formats, exporter=functools.partial(_export_off_gui, split=split, pages=pages),
+                       details=dlg.revision_details(), visibility=dlg.chosen_visibility())
     if results is not None:
         lines = []
         for r in results:

@@ -240,6 +240,18 @@ class Settings:
         self.store.set_bool("SplitExports", bool(value))
 
     @property
+    def file_visibility(self) -> str:
+        """What customers may see of uploaded presentation files: '' (the server's default), 'hidden', 'now' or 'on_completion'."""
+        value = self.store.get_string("FileVisibility", "")
+        return value if value in ("hidden", "now", "on_completion") else ""
+
+    @file_visibility.setter
+    def file_visibility(self, value: str) -> None:
+        if value not in ("", "hidden", "now", "on_completion"):
+            raise ValueError("Visibility must be hidden, now or on_completion.")
+        self.store.set_string("FileVisibility", value)
+
+    @property
     def include_hardware(self) -> bool:
         """Whether pushed STEP, STL and 3MF files include parts linked from a file in another folder (magnets, screws...); off by default."""
         return self.store.get_bool("ThreeMFIncludeHardware", False)

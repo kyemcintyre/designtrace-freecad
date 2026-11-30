@@ -47,6 +47,23 @@ class ApiTest(unittest.TestCase):
     def client(self, key="secret"):
         return api.Client(self.base, key, timeout=5)
 
+    def test_create_revision_sends_details_only_when_given(self):
+        Handler.routes[("POST", "/api/index.php/designtrace/staff/components/5/revisions")] = (200, {"id": 9, "ref": "PRT-0001-B"})
+        self.client().create_revision(5, 3, "why", material="PETG", process=" ", machine="Prusa")
+        body = json.loads(Handler.seen[-1][3])
+        self.assertEqual(body, {"description": "why", "eco_id": 3, "material": "PETG", "machine": "Prusa"})
+
+    def test_set_file_visibility(self):
+        Handler.routes[("POST", "/api/index.php/designtrace/staff/files/7/visibility")] = (200, {"ok": True})
+        self.client().set_file_visibility(7, "on_completion")
+        self.assertEqual(json.loads(Handler.seen[-1][3]), {"visibility": "on_completion"})
+        with self.assertRaises(ValueError):
+            self.client().set_file_visibility(7, "public")
+
+    def test_open_ecos_come_from_triage(self):
+        Handler.routes[("GET", "/api/index.php/designtrace/staff/triage")] = (200, {"ecos": [{"id": 2, "ref": "ECO-0002", "summary": "s"}, {"ref": "x"}]})
+        self.assertEqual([e["ref"] for e in self.client().staff_open_ecos()], ["ECO-0002"])
+
     # -- normalise_url ----------------------------------------------------------------------
 
     def test_normalise_url(self):

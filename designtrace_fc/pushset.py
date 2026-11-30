@@ -153,7 +153,8 @@ def plan_set(root_path: str | Path, root: model.ComponentInfo, manifest: sync.Ma
 
 def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, description: str = "", eco_id: int | None = None,
                 progress: Callable[[int, int, str], None] | None = None, formats: list[str] | None = None,
-                exporter: exports.Exporter | None = None) -> list[SetResult]:
+                exporter: exports.Exporter | None = None, details: dict[str, str] | None = None, visibility: str = "") -> list[SetResult]:
+    """`details` (material, process, machine) and `eco_id` go on the revisions this push creates; `visibility` on the presentation files."""
     if pset.problems:
         raise sync.SyncError(pset.problems[0])
     todo = [i for i in pset.items if i.active]
@@ -163,7 +164,7 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
             progress(n, len(todo), item.component.ref)
         pushed = item.plan.will_push
         if pushed:
-            res = sync.execute_push(item.plan, client, manifest, description, eco_id)
+            res = sync.execute_push(item.plan, client, manifest, description, eco_id, details)
             rev_id, rev_ref, created = res.revision_id, res.revision_ref, res.created_revision
         else:
             rev_id, rev_ref, created = item.plan.target.id, item.plan.target.ref, False
@@ -178,7 +179,7 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
                 synced = len(wanted)
         result = SetResult(item.path, item.component.ref, rev_ref, created, pushed, synced)
         if pushed or item.export_target is not None:   # a Draft that already has its source (links only) takes the files too
-            _export_item(item, rev_id, client, formats, exporter, result)
+            _export_item(item, rev_id, client, formats, exporter, result, visibility)
         out.append(result)
     if progress:
         progress(len(todo), len(todo), "")
@@ -186,7 +187,7 @@ def execute_set(pset: PushSet, client: api.Client, manifest: sync.Manifest, desc
 
 
 def _export_item(item: SetItem, rev_id: int, client: api.Client, formats: list[str] | None, exporter: exports.Exporter | None,
-                 result: SetResult) -> None:
+                 result: SetResult, visibility: str = "") -> None:
     """Make the wanted presentation files of this document and upload them to the revision; failures are listed, not raised."""
     wanted = exports.formats_for(item.component.type, formats or [])
     if exporter is None or not wanted:
@@ -195,7 +196,7 @@ def _export_item(item: SetItem, rev_id: int, client: api.Client, formats: list[s
         for fmt in wanted:
             try:
                 for written in exports.as_list(exporter(item.path, fmt, Path(tmp))):
-                    result.exported.append(exports.upload(client, rev_id, written))
+                    result.exported.append(exports.upload(client, rev_id, written, visibility))
             except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
                 result.export_errors.append(f"{fmt.upper()}: {exc}")
 
@@ -206,7 +207,7 @@ def exportable(pset: PushSet) -> list[SetItem]:
 
 
 def export_unchanged(pset: PushSet, client: api.Client, formats: list[str], exporter: exports.Exporter,
-                     progress: Callable[[int, int, str], None] | None = None) -> list[SetResult]:
+                     progress: Callable[[int, int, str], None] | None = None, visibility: str = "") -> list[SetResult]:
     """Upload presentation files to the Drafts that already have their source (same-named files are replaced)."""
     if pset.problems:
         raise sync.SyncError(pset.problems[0])
@@ -217,7 +218,7 @@ def export_unchanged(pset: PushSet, client: api.Client, formats: list[str], expo
             progress(n, len(todo), item.component.ref)
         target = item.export_target
         result = SetResult(item.path, item.component.ref, target.ref, False, False, None)
-        _export_item(item, target.id, client, formats, exporter, result)
+        _export_item(item, target.id, client, formats, exporter, result, visibility)
         out.append(result)
     if progress:
         progress(len(todo), len(todo), "")

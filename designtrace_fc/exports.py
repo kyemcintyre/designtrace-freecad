@@ -42,15 +42,18 @@ class ExportError(Exception):
     pass
 
 
-def upload(client: api.Client, revision_id: int, path: str | Path) -> str:
-    """Upload one export as a presentation file and check the SHA-256 the server stored; returns the stored name."""
+def upload(client: api.Client, revision_id: int, path: str | Path, visibility: str = "", role: str = "presentation") -> str:
+    """Upload one export as a presentation file (or `role`) and check the SHA-256 the server stored; returns the stored name.
+    A `visibility` ('hidden', 'now', 'on_completion'; empty = the server's default) is set on the stored file."""
     path = Path(path)
     if not path.is_file() or path.stat().st_size == 0:
         raise ExportError(f"{path.name} was not written")
     expected = hashlib.sha256(path.read_bytes()).hexdigest()
-    reply = client.upload_revision_file(revision_id, path, "presentation")
+    reply = client.upload_revision_file(revision_id, path, role)
     if str(reply.get("sha256", "")).lower() != expected:
         raise ExportError(f"The server stored a different {path.name} than was sent (SHA-256 mismatch)")
+    if visibility and role != "production":
+        client.set_file_visibility(int(reply["file_id"]), visibility)
     return str(reply.get("filename", path.name))
 
 

@@ -25,15 +25,18 @@ class FakeClient:
                   "drawings": 0, "needs": {}, "needs_action": False} for i, o in self.ov.items() if q in o["ref"]]
         return {"total": len(items), "page": 0, "limit": limit, "items": items}
 
-    def create_revision(self, component_id, eco_id=None, description=""):
+    def create_revision(self, component_id, eco_id=None, description="", **details):
         self.next_rev += 1
-        self.calls.append(("create_revision", component_id, description))
+        self.calls.append(("create_revision", component_id, description) + ((eco_id, details) if (eco_id or details) else ()))
         return {"id": self.next_rev, "ref": f"C{component_id}-N", "rev": "N"}
 
     def upload_revision_file(self, revision_id, path, role=""):
         data = Path(path).read_bytes()
         self.calls.append(("upload", revision_id, Path(path).name))
         return {"file_id": revision_id, "filename": Path(path).name, "sha256": sha(data), "filesize": len(data)}
+
+    def set_file_visibility(self, file_id, visibility):
+        self.calls.append(("visibility", file_id, visibility))
 
     def sync_children(self, revision_id, children):
         self.calls.append(("sync", revision_id, children))
@@ -92,6 +95,12 @@ class PushSetTest(unittest.TestCase):
         self.assertEqual(children, [{"child_revision_id": 601, "type": "uses", "qty": 1.0}])
         self.assertEqual([(r.component_ref, r.created_revision, r.pushed_file, r.links_synced) for r in results],
                          [("PRT-0001", True, True, None), ("ASM-0001", False, True, 1)])
+
+    def test_details_and_eco_go_on_the_revisions_the_push_creates(self):
+        self.build()
+        pushset.execute_set(self.plan(), self.client, self.m, "notes", 4, details={"material": "PETG"})
+        made = [c for c in self.client.calls if c[0] == "create_revision"]
+        self.assertEqual(made, [("create_revision", 11, "notes", 4, {"material": "PETG"})])
 
     def test_unchanged_child_is_not_pushed_and_is_pinned_where_it_was(self):
         self.build(part_changed=False)
@@ -220,6 +229,16 @@ class PushSetTest(unittest.TestCase):
         self.assertEqual([(r.component_ref, r.revision_ref, r.exported, r.pushed_file) for r in results],
                          [("ASM-0001", "X-A", ["ASM-0001-top.step"], False)])
         self.assertEqual(self.client.calls, [("upload", 100, "ASM-0001-top.step")])   # no new revision, the source is not sent again
+
+    def test_visibility_is_set_on_each_uploaded_file(self):
+        pset = self.in_sync(asm_status=0)
+        pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="on_completion")
+        self.assertEqual(self.client.calls, [("upload", 100, "ASM-0001-top.step"), ("visibility", 100, "on_completion")])
+
+    def test_no_visibility_call_without_a_choice(self):
+        pset = self.in_sync(asm_status=0)
+        pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter)
+        self.assertNotIn("visibility", [c[0] for c in self.client.calls])
 
     def test_a_released_revision_in_sync_has_nowhere_to_add_files(self):
         pset = self.in_sync(asm_status=2)

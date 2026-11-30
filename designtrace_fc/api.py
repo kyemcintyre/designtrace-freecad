@@ -25,6 +25,7 @@ from . import __version__
 API_PATH = "/api/index.php"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 DEFAULT_TIMEOUT = 30
+VISIBILITIES = ("hidden", "now", "on_completion")   # what a customer may see of a file: never, now, once the order is delivered
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -284,10 +285,15 @@ class Client:
             body["drawing_type"] = drawing_type
         return self._create(f"designtrace/staff/designs/{int(design_id)}/components", body, "component")
 
-    def create_revision(self, component_id: int, eco_id: int | None = None, description: str = "") -> dict[str, Any]:
+    def create_revision(self, component_id: int, eco_id: int | None = None, description: str = "",
+                        material: str = "", process: str = "", machine: str = "") -> dict[str, Any]:
+        """Start the next Draft revision. Material, process and machine can only be given here (the API does not edit them later)."""
         body: dict[str, Any] = {"description": description}
         if eco_id:
             body["eco_id"] = int(eco_id)
+        for key, value in (("material", material), ("process", process), ("machine", machine)):
+            if str(value).strip():
+                body[key] = str(value).strip()
         return self._create(f"designtrace/staff/components/{int(component_id)}/revisions", body, "revision")
 
     def upload_revision_file(self, revision_id: int, path: str | Path, role: str = "") -> dict[str, Any]:
@@ -305,6 +311,18 @@ class Client:
             body.seek(0)
             reply = self.request("POST", route, stream=(body, length))
         return self._need(reply, "file_id", "filename", "sha256")
+
+    def set_file_visibility(self, file_id: int, visibility: str) -> Any:
+        """POST staff/files/{id}/visibility: 'hidden', 'now' or 'on_completion' (production files always stay hidden)."""
+        if visibility not in VISIBILITIES:
+            raise ValueError(f"Visibility must be one of {', '.join(VISIBILITIES)}")
+        return self.post(f"designtrace/staff/files/{int(file_id)}/visibility", {"visibility": visibility})
+
+    def staff_open_ecos(self) -> list[dict[str, Any]]:
+        """The open change orders (Draft, Approved or Implemented) as staff triage lists them: id, ref, summary, status."""
+        reply = self.get("designtrace/staff/triage")
+        rows = reply.get("ecos") if isinstance(reply, dict) else None
+        return [r for r in (rows or []) if isinstance(r, dict) and r.get("id")]
 
     def delete_revision_file(self, file_id: int) -> Any:
         return self.delete(f"designtrace/staff/files/{int(file_id)}")
