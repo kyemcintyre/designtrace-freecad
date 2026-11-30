@@ -7,7 +7,7 @@ import FreeCAD
 import FreeCADGui
 from PySide import QtCore, QtWidgets
 
-from . import config, timer
+from . import config, docs, timer
 
 COMMAND_NAMES = ["DesignTrace_Browse", "DesignTrace_NewDesign", "DesignTrace_AddDocument", "DesignTrace_Push", "DesignTrace_Links", "DesignTrace_StartTimer", "DesignTrace_StopTimer", "DesignTrace_Settings"]
 
@@ -67,6 +67,17 @@ def _settings() -> config.Settings:
     return config.Settings()
 
 
+def refresh_browser(design_id: int | None = None) -> None:
+    """Update the DesignTrace browser, if it is open, after something changed on the server; `design_id` opens that design."""
+    dock = FreeCADGui.getMainWindow().findChild(QtWidgets.QDockWidget, _DOCK_NAME)
+    if dock is not None:
+        try:
+            design_id = int(design_id) if design_id is not None else None
+        except (TypeError, ValueError):
+            design_id = None
+        dock.widget().refresh_keep(design_id)
+
+
 def _message(text: str) -> None:
     FreeCAD.Console.PrintMessage(f"DesignTrace: {text}\n")
 
@@ -84,9 +95,7 @@ class NewDesignCommand:
         design = ui_create.create_design(_settings(), FreeCADGui.getMainWindow())
         if design:
             _message(f"created {design.get('ref')} {design.get('label', '')}")
-            dock = FreeCADGui.getMainWindow().findChild(QtWidgets.QDockWidget, _DOCK_NAME)
-            if dock is not None:
-                dock.widget().refresh()
+            refresh_browser(design.get("id"))
 
 
 class AddDocumentCommand:
@@ -108,7 +117,9 @@ class AddDocumentCommand:
         if b is None:
             return
         _message(f"{b.component_ref} created in {b.design_ref}; document saved in the work folder")
-        ui_create.push_document(_settings(), main)
+        refresh_browser(b.design_id)   # the new component is on the server already, whatever happens to the push
+        if ui_create.push_document(_settings(), main):
+            refresh_browser(b.design_id)
 
 
 class PushCommand:
@@ -128,6 +139,8 @@ class PushCommand:
         results = ui_create.push_document(_settings(), FreeCADGui.getMainWindow())
         if results:
             _message("pushed " + ", ".join(f"{r.component_ref} -> {r.revision_ref}" for r in results))
+            b = docs.read_binding(FreeCAD.ActiveDocument) if FreeCAD.ActiveDocument is not None else None
+            refresh_browser(b.design_id if b is not None else None)
 
 
 class LinksCommand:

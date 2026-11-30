@@ -162,6 +162,37 @@ class BrowserPanel(QtWidgets.QWidget):
         self.reload_designs()
 
     @_guarded
+    def refresh_keep(self, select_design_id: int | None = None) -> None:
+        """Reload the design list after something changed on the server (a design or document was created, a push went through),
+        keeping the open design and the selected component. `select_design_id` opens that design instead, e.g. one just created."""
+        items = self.design_tree.selectedItems()
+        design_id = select_design_id if select_design_id is not None else (int(items[0].data(0, ITEM_DATA)) if items else None)
+        keep = self._selection()
+        self.reload_designs()
+        if design_id is None:
+            return
+        found = next((self.design_tree.topLevelItem(i) for i in range(self.design_tree.topLevelItemCount())
+                      if int(self.design_tree.topLevelItem(i).data(0, ITEM_DATA)) == design_id), None)
+        if found is not None:
+            self.design_tree.setCurrentItem(found)   # shows its overview
+        else:                                        # not on the first page of the list: show it anyway
+            client = self._client()
+            raw = self._call(client.staff_design_overview, design_id) if client else None
+            if raw is not None:
+                self.show_overview(model.DesignOverview.parse(raw))
+        if keep and self._overview is not None:
+            self._select_component(keep[0])
+
+    def _select_component(self, component_id: int) -> None:
+        it = QtWidgets.QTreeWidgetItemIterator(self.component_tree)
+        while it.value():
+            item = it.value()
+            if item.data(0, ITEM_KIND) == "component" and int(item.data(0, ITEM_DATA)) == component_id:
+                self.component_tree.setCurrentItem(item)
+                return
+            it += 1
+
+    @_guarded
     def reload_designs(self) -> None:
         self._query = self.search.text().strip()
         self._page = 0
@@ -294,13 +325,7 @@ class BrowserPanel(QtWidgets.QWidget):
         keep = self._selection()
         self.design_selected()
         if keep and self._overview is not None:
-            it = QtWidgets.QTreeWidgetItemIterator(self.component_tree)
-            while it.value():
-                item = it.value()
-                if item.data(0, ITEM_KIND) == "component" and int(item.data(0, ITEM_DATA)) == keep[0]:
-                    self.component_tree.setCurrentItem(item)
-                    break
-                it += 1
+            self._select_component(keep[0])
 
     def _confirm(self, title: str, text: str) -> bool:
         button = QtWidgets.QMessageBox.question(self, title, text, QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
