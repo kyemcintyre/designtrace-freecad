@@ -9,17 +9,8 @@ from . import config, docs, links, pushset, sync
 from .ui_create import guarded, make_client, run_call
 
 STATE_LABELS = {"same": "in step", "new": "to add", "changed": "to change", "removed": "to remove", "unknown": "not in DesignTrace"}
-STATE_COLOURS = {"unknown": "#c62828", "new": "#2e7d32", "changed": "#ef6c00", "removed": "#6a1b9a"}
-
-
-def compared_with(component) -> tuple[object | None, str]:
-    """The revision a push would put the links on (the Draft), else the latest release, and how to say so."""
-    draft = component.open_revision if component.open_revision is not None and component.open_revision.status == 0 else None
-    if draft is not None:
-        return draft, f"its draft {draft.ref}"
-    if component.current is not None:
-        return component.current, f"its latest release {component.current.ref} (a push would make a new draft)"
-    return None, "nothing yet (it has no revision)"
+# mid-tone colours that read on both a light and a dark theme
+STATE_COLOURS = {"unknown": "#e53935", "new": "#43a047", "changed": "#fb8c00", "removed": "#ab47bc"}
 
 
 class LinksDialog(QtWidgets.QDialog):
@@ -89,7 +80,7 @@ def show_links(settings: config.Settings, parent):
             raise sync.SyncError(f"{b.component_ref} is no longer in {b.design_ref} on the server")
         if component.type not in pushset.LINKED_TYPES:
             return component, None, ""
-        revision, against = compared_with(component)
+        revision, against = links.compared_with(component)
         manifest = sync.Manifest.load(work_folder, client.base_url)
         names = {c.id: c.ref for c in overview.components.values()}
         return component, links.preview(component, refs, manifest, revision.links if revision else [], names, path), against
