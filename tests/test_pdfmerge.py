@@ -153,3 +153,67 @@ class MergeFilesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def flate_pdf(content: bytes, extra_dict: bytes = b"") -> bytes:
+    import zlib
+
+    stream = zlib.compress(content)
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 100 100] /Resources << >> >>",
+            b"<< /Filter /FlateDecode " + extra_dict + f"/Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream"]
+    out, offsets = b"%PDF-1.4\n", []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode() + b"".join(f"{o:010d} 00000 n \n".encode() for o in offsets)
+    return out + f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
+
+
+def page_content(pdf: bytes) -> bytes:
+    import re
+    import zlib
+
+    m = re.search(rb"stream\n(.*?)\nendstream", pdf, re.S)
+    return zlib.decompress(m.group(1))
+
+
+class RepairTest(unittest.TestCase):
+    BAD = b"q\n/CSp CS\n0 0 0 SCN\n1 w\n/CSp CS\nSCN\n3.5 w\n0 0 m\n10 10 l\nS\nQ\n"
+
+    def repaired(self, data: bytes):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "a.pdf")
+            p.write_bytes(data)
+            changed = pdfmerge.repair(p)
+            return changed, p.read_bytes()
+
+    def test_a_bare_colour_operator_is_removed_and_the_rest_kept(self):
+        changed, out = self.repaired(flate_pdf(self.BAD))
+        self.assertTrue(changed)
+        self.assertEqual(page_content(out), b"q\n/CSp CS\n0 0 0 SCN\n1 w\n/CSp CS\n3.5 w\n0 0 m\n10 10 l\nS\nQ\n")
+        self.assertIn(b"/Count 1", pdfmerge.join([out]))   # still a PDF the joiner can read
+
+    def test_a_good_file_is_not_rewritten(self):
+        data = flate_pdf(b"q\n0 0 0 SCN\n1 0 0 rg\nQ\n")
+        changed, out = self.repaired(data)
+        self.assertFalse(changed)
+        self.assertEqual(out, data)
+
+    def test_only_operand_less_lines_match(self):
+        changed, _ = self.repaired(flate_pdf(b"0.5 sc\n/P1 scn\n1 1 1 SCN\n"))
+        self.assertFalse(changed)
+
+    def test_unreadable_or_unusual_files_are_left_alone(self):
+        for data in (b"not a pdf", flate_pdf(self.BAD, b"/DecodeParms << /Predictor 12 >> ")):
+            changed, out = self.repaired(data)
+            self.assertFalse(changed)
+            self.assertEqual(out, data)
+
+    def test_a_joined_file_is_repaired_as_the_export_does(self):
+        joined = pdfmerge.join([flate_pdf(self.BAD), flate_pdf(self.BAD)])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "j.pdf")
+            p.write_bytes(joined)
+            self.assertTrue(pdfmerge.repair(p))   # export joins first, then repairs the result

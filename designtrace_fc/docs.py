@@ -218,6 +218,7 @@ def save_linked_changes(doc) -> list[str]:
 
 def _prepare_pdf(doc, out: Path, names: list[str] | None):
     """Draw each chosen TechDraw page to its own PDF (GUI thread); returns the `finish()` that joins them into `out`."""
+    import functools
     import shutil
     import tempfile
 
@@ -234,7 +235,7 @@ def _prepare_pdf(doc, out: Path, names: list[str] | None):
         import TechDrawGui
 
         TechDrawGui.exportPageAsPdf(by_name[chosen[0]], str(out))
-        return _nothing
+        return functools.partial(pdfmerge.repair, out)
     import TechDrawGui
 
     tmp = Path(tempfile.mkdtemp(prefix="designtrace-pdf-"))
@@ -254,6 +255,7 @@ def _prepare_pdf(doc, out: Path, names: list[str] | None):
                 raise ExportError("a TechDraw page was not written to PDF")
             try:
                 pdfmerge.merge(files, out)
+                pdfmerge.repair(out)
             except pdfmerge.MergeError as exc:
                 raise ExportError(str(exc)) from None
         finally:
