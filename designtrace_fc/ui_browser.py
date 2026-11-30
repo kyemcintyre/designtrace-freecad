@@ -26,7 +26,8 @@ def _guarded(method):
             return method(self)
         except Exception as exc:
             errors.log_unexpected(exc)
-            self.say(errors.describe(exc), error=True)
+            if not getattr(self, "_quiet", False):   # the timed refresh stays silent
+                self.say(errors.describe(exc), error=True)
             return None
     return wrapper
 
