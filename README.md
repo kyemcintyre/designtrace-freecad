@@ -93,6 +93,12 @@ Select a component in the browser:
 
 ## Presentation files
 
+**Revision details and visibility.** When a push creates a revision, the Push dialog also takes *material*, *process*, *machine* and an open *change order* (listed from DesignTrace), applied to every new revision of that push. The API only accepts these when a revision is created, so they cannot be edited afterwards from here. A *Customer can see these files* choice (Hidden, Visible now, Visible on completion; remembered) is set on each uploaded presentation file; it needs the manage-visibility right, and if it is refused the file is still uploaded and the message says so.
+
+**Files...** (browser) lists the files of the selected revision: upload with a role (automatic, source, presentation or production, which is never shown to customers), replace a file in place (same name, role and visibility), delete, change visibility, download, and preview (images, and the thumbnail stored inside a FreeCAD document). Uploading, replacing and deleting only work on a Draft revision; visibility can change on any.
+
+**Push changes...** (browser, with a design selected) pushes every component of that design whose local file changed, in one Push dialog (open documents are saved first; a component that cannot be pushed is left out with a note). **Insert into assembly** pulls the selected part or assembly and adds an App::Link to it in the open assembly; push the assembly to pin that revision.
+
 In the Push dialog, tick **STEP**, **STL** or **3MF** (parts and assemblies) or **PDF** (drawings) to upload an export
 next to the source file, as a *presentation* file of the same revision, named like the source (`PRT-0001-bracket.step`).
 Your choice is remembered. The export is made from the document as it is open in FreeCAD (its visible top-level objects, or the first

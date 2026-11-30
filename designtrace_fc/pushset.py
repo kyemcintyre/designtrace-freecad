@@ -124,6 +124,18 @@ def changed_entries(overview: model.DesignOverview, manifest: sync.Manifest) -> 
     return out
 
 
+def split_blocked(roots: list[tuple[str | Path, model.ComponentInfo]]) -> tuple[list[tuple[str | Path, model.ComponentInfo]], list[str]]:
+    """Roots that can be pushed, and a note for each that cannot (its revision is in review, say): one of them does not stop the rest."""
+    ok, notes = [], []
+    for path, comp in roots:
+        blocked = sync.plan_push(comp, Path(path)).blocked
+        if blocked:
+            notes.append(f"{comp.ref} was left out: {blocked}")
+        else:
+            ok.append((path, comp))
+    return ok, notes
+
+
 def plan_many(roots: list[tuple[str | Path, model.ComponentInfo]], manifest: sync.Manifest, overviews: Overviews,
               get_refs: Callable[[Path], list[links.Reference] | None]) -> PushSet:
     """One set for several roots (everything changed in a design): each root and the changed files below it, children before parents,

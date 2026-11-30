@@ -62,6 +62,8 @@ def upload(client: api.Client, revision_id: int, path: str | Path, visibility: s
         raise ExportError(f"The server stored a different {path.name} than was sent (SHA-256 mismatch)")
     if visibility and role != "production":
         try:
+            if not reply.get("file_id"):
+                raise api.ApiError(0, "the server did not say which file it stored")
             client.set_file_visibility(int(reply["file_id"]), visibility)
         except api.ApiError as exc:
             raise VisibilityError(reply.get("filename") or path.name, f"{reply.get('filename') or path.name} was uploaded, but its visibility was not set: {exc}") from exc

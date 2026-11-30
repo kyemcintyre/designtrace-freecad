@@ -104,6 +104,14 @@ class PushSetTest(unittest.TestCase):
         solo = pushset.plan_many([(self.part, self.ovs.component("DSN-0001", 11))], self.m, self.ovs, lambda p: [])
         self.assertEqual([i.component.ref for i in solo.items], ["PRT-0001"])
 
+    def test_a_blocked_root_is_left_out_with_a_note(self):
+        self.build(asm_status=1)   # the assembly's revision is in review: it cannot be changed
+        asm, part = self.ovs.component("DSN-0001", 10), self.ovs.component("DSN-0001", 11)
+        ok, notes = pushset.split_blocked([(self.asm, asm), (self.part, part)])
+        self.assertEqual([c.ref for _p, c in ok], ["PRT-0001"])
+        self.assertEqual(len(notes), 1)
+        self.assertTrue(notes[0].startswith("ASM-0001 was left out"))
+
     def test_details_and_eco_go_on_the_revisions_the_push_creates(self):
         self.build()
         pushset.execute_set(self.plan(), self.client, self.m, "notes", 4, details={"material": "PETG"})
@@ -252,6 +260,13 @@ class PushSetTest(unittest.TestCase):
         self.client.set_file_visibility = deny
         results = pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="now")
         self.assertEqual(results[0].exported, ["ASM-0001-top.step"])
+        self.assertIn("visibility was not set", results[0].export_errors[0])
+
+    def test_a_reply_without_file_id_is_reported_not_crashed(self):
+        pset = self.in_sync(asm_status=0)
+        orig = self.client.upload_revision_file
+        self.client.upload_revision_file = lambda *a, **k: {k2: v for k2, v in orig(*a, **k).items() if k2 != "file_id"}
+        results = pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="now")
         self.assertIn("visibility was not set", results[0].export_errors[0])
 
     def test_no_visibility_call_without_a_choice(self):

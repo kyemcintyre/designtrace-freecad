@@ -555,7 +555,7 @@ class BrowserPanel(QtWidgets.QWidget):
     def _insert_into(self, doc, path) -> None:
         try:
             docs.insert_link(doc, path)
-        except ValueError as exc:
+        except (ValueError, RuntimeError, ReferenceError) as exc:   # the assembly may have been closed while the pull ran
             self.say(str(exc), error=True)
             return
         self.say(f"Linked {Path(path).name} into {doc.Label}. Push {doc.Label} to pin this revision.")

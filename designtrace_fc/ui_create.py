@@ -331,7 +331,7 @@ class PushDialog(QtWidgets.QDialog):
 
     def _add_details(self, layout, ecos: list[dict]) -> None:
         """Material, process, machine and change order for the revisions this push creates (the API only takes them at creation)."""
-        group = QtWidgets.QGroupBox("Revision details (optional)")
+        group = QtWidgets.QGroupBox("Revision details (optional, for every new revision in this push)")
         form = QtWidgets.QFormLayout(group)
         self.material, self.process, self.machine = (QtWidgets.QLineEdit() for _ in range(3))
         form.addRow("Material", self.material)
@@ -601,16 +601,19 @@ def push_design(settings: config.Settings, parent, design_id: int) -> list[pushs
 
     def build():
         overviews = pushset.Overviews(client)
-        roots = []
+        found = []
         for path, comp in changed:
             fresh = overviews.by_id(design_id).components.get(comp.id)
             if fresh is not None:
-                roots.append((path, fresh))
+                found.append((path, fresh))
+        roots, skipped = pushset.split_blocked(found)
         try:
             ecos = client.staff_open_ecos()
         except Exception:  # the ECO list is a convenience
             ecos = []
-        return pushset.plan_many(roots, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p))), ecos
+        planned = pushset.plan_many(roots, manifest, overviews, lambda p: refs_by_path.get(docs.path_key(p)))
+        planned.warnings = skipped + planned.warnings
+        return planned, ecos
 
     built = run_call(parent, build)
     if built is None:
@@ -620,6 +623,7 @@ def push_design(settings: config.Settings, parent, design_id: int) -> list[pushs
         QtWidgets.QMessageBox.warning(parent, "DesignTrace", "Cannot push yet:\n\n" + "\n".join(pset.problems))
         return None
     if not pset.ready:
-        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push in {overview.ref}: the changed files are already on the server.")
+        why = "\n\n" + "\n".join(pset.warnings) if pset.warnings else ""
+        QtWidgets.QMessageBox.information(parent, "DesignTrace", f"Nothing to push in {overview.ref}: the changed files are already on the server." + why)
         return None
     return _run_push(settings, parent, client, manifest, pset, ecos, f"Push changes in {overview.ref}")
