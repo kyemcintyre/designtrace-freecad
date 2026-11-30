@@ -42,6 +42,14 @@ class ExportError(Exception):
     pass
 
 
+class VisibilityError(ExportError):
+    """The file is on the server but its visibility could not be set (usually a missing right)."""
+
+    def __init__(self, name: str, message: str):
+        super().__init__(message)
+        self.name = name
+
+
 def upload(client: api.Client, revision_id: int, path: str | Path, visibility: str = "", role: str = "presentation") -> str:
     """Upload one export as a presentation file (or `role`) and check the SHA-256 the server stored; returns the stored name.
     A `visibility` ('hidden', 'now', 'on_completion'; empty = the server's default) is set on the stored file."""
@@ -53,7 +61,10 @@ def upload(client: api.Client, revision_id: int, path: str | Path, visibility: s
     if str(reply.get("sha256", "")).lower() != expected:
         raise ExportError(f"The server stored a different {path.name} than was sent (SHA-256 mismatch)")
     if visibility and role != "production":
-        client.set_file_visibility(int(reply["file_id"]), visibility)
+        try:
+            client.set_file_visibility(int(reply["file_id"]), visibility)
+        except api.ApiError as exc:
+            raise VisibilityError(reply.get("filename") or path.name, f"{reply.get('filename') or path.name} was uploaded, but its visibility was not set: {exc}") from exc
     return str(reply.get("filename", path.name))
 
 

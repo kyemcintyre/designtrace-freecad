@@ -197,6 +197,9 @@ def _export_item(item: SetItem, rev_id: int, client: api.Client, formats: list[s
             try:
                 for written in exports.as_list(exporter(item.path, fmt, Path(tmp))):
                     result.exported.append(exports.upload(client, rev_id, written, visibility))
+            except exports.VisibilityError as exc:   # the file is there, only its visibility is not as chosen
+                result.exported.append(exc.name)
+                result.export_errors.append(f"{fmt.upper()}: {exc}")
             except (exports.ExportError, api.ApiError, OSError, RuntimeError) as exc:
                 result.export_errors.append(f"{fmt.upper()}: {exc}")
 

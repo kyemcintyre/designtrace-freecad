@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from designtrace_fc import exports, links, model, pushset, sync
+from designtrace_fc import api, exports, links, model, pushset, sync
 from tests.test_sync import comp, f, link, rev
 
 R = links.Reference
@@ -234,6 +234,17 @@ class PushSetTest(unittest.TestCase):
         pset = self.in_sync(asm_status=0)
         pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="on_completion")
         self.assertEqual(self.client.calls, [("upload", 100, "ASM-0001-top.step"), ("visibility", 100, "on_completion")])
+
+    def test_a_visibility_failure_keeps_the_file_listed_and_reports_it(self):
+        pset = self.in_sync(asm_status=0)
+
+        def deny(file_id, visibility):
+            raise api.ApiError(403, "no right")
+
+        self.client.set_file_visibility = deny
+        results = pushset.export_unchanged(pset, self.client, ["step"], self.fake_exporter, visibility="now")
+        self.assertEqual(results[0].exported, ["ASM-0001-top.step"])
+        self.assertIn("visibility was not set", results[0].export_errors[0])
 
     def test_no_visibility_call_without_a_choice(self):
         pset = self.in_sync(asm_status=0)
