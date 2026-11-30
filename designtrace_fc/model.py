@@ -52,6 +52,13 @@ class FileInfo:
                    int(d.get("size") or 0), str(d.get("sha256", "")), int(d.get("visibility") or 0))
 
 
+def time_text(stamp: int | None) -> str:
+    """A unix time in the computer's time zone, e.g. '2026-11-30 01:12' ('' when unknown)."""
+    if not stamp or stamp <= 0:
+        return ""
+    return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M")
+
+
 @dataclass
 class LinkInfo:
     """A link from a revision to the exact child revision it pins."""
@@ -80,6 +87,11 @@ class RevisionInfo:
     date_release: int | None
     files: list[FileInfo] = field(default_factory=list)
     links: list[LinkInfo] = field(default_factory=list)
+
+    @property
+    def released_text(self) -> str:
+        """When the revision was released ('' for one that has not been)."""
+        return time_text(self.date_release)
 
     @property
     def status_label(self) -> str:
@@ -147,6 +159,12 @@ class ComponentInfo:
     def current(self) -> RevisionInfo | None:
         """The latest released revision."""
         return next((r for r in self.revisions if r.id == self.current_revision), None)
+
+    @property
+    def updated_text(self) -> str:
+        """When its newest released revision was released ('' while it has none: the server does not date drafts)."""
+        stamps = [r.date_release for r in self.revisions if r.date_release]
+        return time_text(max(stamps)) if stamps else ""
 
     @property
     def latest(self) -> RevisionInfo | None:
@@ -246,9 +264,7 @@ class DesignSummary:
     @property
     def updated_text(self) -> str:
         """The last-modified time in the computer's time zone, e.g. '2026-11-30 01:12' ('' when unknown)."""
-        if self.updated <= 0:
-            return ""
-        return datetime.fromtimestamp(self.updated).strftime("%Y-%m-%d %H:%M")
+        return time_text(self.updated)
 
     @property
     def badges(self) -> list[str]:

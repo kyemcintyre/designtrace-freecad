@@ -69,7 +69,7 @@ class BrowserPanel(QtWidgets.QWidget):
         top_layout.addWidget(self.more_button)
 
         self.component_tree = QtWidgets.QTreeWidget()
-        self.component_tree.setHeaderLabels(["Component", "Type", "State", "Local"])
+        self.component_tree.setHeaderLabels(["Component", "Type", "State", "Local", "Updated"])
         self.component_tree.setAlternatingRowColors(True)
         self.component_tree.itemSelectionChanged.connect(self.update_buttons)
         self.pull_button = QtWidgets.QPushButton("Pull && open")
@@ -235,8 +235,9 @@ class BrowserPanel(QtWidgets.QWidget):
     def _component_item(self, comp: model.ComponentInfo, link: str) -> QtWidgets.QTreeWidgetItem:
         title = f"{link}: {comp.title}" if link else comp.title
         local = status.local_status(comp, self._manifest) if self._manifest is not None else status.Status("")
-        item = QtWidgets.QTreeWidgetItem([title, comp.type_label, ", ".join(comp.badges), local.state if local.state != status.IN_SYNC else "in sync"])
+        item = QtWidgets.QTreeWidgetItem([title, comp.type_label, ", ".join(comp.badges), local.state if local.state != status.IN_SYNC else "in sync", comp.updated_text])
         item.setToolTip(3, local.detail)
+        item.setToolTip(4, "When its newest released revision was released")
         if local.needs_attention:
             item.setForeground(3, self._warn_brush)
         item.setData(0, ITEM_DATA, comp.id)
@@ -250,7 +251,9 @@ class BrowserPanel(QtWidgets.QWidget):
             item.setForeground(2, self._warn_brush)
             item.setToolTip(2, comp.flag_label)
         for rev in reversed(comp.revisions):
-            rev_item = QtWidgets.QTreeWidgetItem([f"Rev {rev.rev}", "revision", ", ".join(rev.badges)])
+            rev_item = QtWidgets.QTreeWidgetItem([f"Rev {rev.rev}", "revision", ", ".join(rev.badges), "", rev.released_text])
+            if rev.released_text:
+                rev_item.setToolTip(4, "Released")
             rev_item.setData(0, ITEM_DATA, rev.id)
             rev_item.setData(0, ITEM_KIND, "revision")
             rev_item.setData(0, ITEM_COMPONENT, comp.id)

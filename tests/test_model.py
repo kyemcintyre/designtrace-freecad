@@ -113,3 +113,29 @@ class DesignUpdatedTest(unittest.TestCase):
             d = model.DesignSummary.parse({**self.BASE, "date_modification": value})
             self.assertEqual(d.updated_text, "", value)
         self.assertEqual(model.DesignSummary.parse(self.BASE).updated_text, "")
+
+
+class ReleasedTimeTest(unittest.TestCase):
+    def comp_with(self, stamps):
+        from tests.test_sync import comp, rev
+
+        revisions = []
+        for i, stamp in enumerate(stamps, 1):
+            r = rev(100 + i, "ABC"[i - 1], [])
+            r["date_release"] = stamp
+            revisions.append(r)
+        return model.ComponentInfo.parse(comp(1, "PRT-0001", "part", revisions))
+
+    def test_revision_and_component_show_the_release_time(self):
+        c = self.comp_with([1795963784, None])
+        self.assertRegex(c.revisions[0].released_text, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertEqual(c.revisions[1].released_text, "")   # a draft has no release time
+        self.assertEqual(c.updated_text, c.revisions[0].released_text)
+
+    def test_component_shows_its_newest_release(self):
+        c = self.comp_with([1795963784, 1796000000])
+        self.assertEqual(c.updated_text, c.revisions[1].released_text)
+
+    def test_nothing_released_is_blank(self):
+        self.assertEqual(self.comp_with([None]).updated_text, "")
+        self.assertEqual(self.comp_with([]).updated_text, "")
