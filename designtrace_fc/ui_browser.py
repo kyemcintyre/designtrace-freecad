@@ -90,6 +90,9 @@ class BrowserPanel(QtWidgets.QWidget):
         self.release_button = QtWidgets.QPushButton("Release...")
         self.compare_button = QtWidgets.QPushButton("Compare")
         self.ack_button = QtWidgets.QPushButton("No change needed...")
+        self.files_button = QtWidgets.QPushButton("Files...")
+        self.files_button.setToolTip("See, upload, replace, delete and preview the files of the selected revision")
+        self.files_button.clicked.connect(self.files_selected)
         self.submit_button.setToolTip("Send the Draft revision of the selected component for review")
         self.release_button.setToolTip("Release the revision that is in review (needs the release right)")
         self.compare_button.setToolTip("Files of the selected revision against the one before it (or the latest two revisions)")
@@ -99,7 +102,7 @@ class BrowserPanel(QtWidgets.QWidget):
         self.compare_button.clicked.connect(self.compare_selected)
         self.ack_button.clicked.connect(self.acknowledge_selected)
         workflow = QtWidgets.QHBoxLayout()
-        for button in (self.submit_button, self.release_button, self.compare_button, self.ack_button):
+        for button in (self.submit_button, self.release_button, self.compare_button, self.ack_button, self.files_button):
             button.setEnabled(False)
             workflow.addWidget(button)
         bottom_layout.addLayout(workflow)
@@ -368,6 +371,17 @@ class BrowserPanel(QtWidgets.QWidget):
         self.release_button.setEnabled(bool(open_rev and open_rev.status == 1 and not comp.external))
         self.compare_button.setEnabled(bool(comp and len(comp.revisions) > 1))
         self.ack_button.setEnabled(bool(comp and self._overview and not comp.external and status.stale_links(self._overview, comp)))
+        self.files_button.setEnabled(self._files_revision() is not None)
+
+    def _files_revision(self) -> model.RevisionInfo | None:
+        """The revision the Files dialog shows: the selected one, else the component's open (or latest) one."""
+        comp = self._selected_component()
+        if comp is None or not comp.revisions:
+            return None
+        picked = self._selection()
+        if picked and picked[1] is not None:
+            return next((r for r in comp.revisions if r.id == picked[1]), None)
+        return comp.open_revision or comp.revisions[-1]
 
     def _selected_component(self) -> model.ComponentInfo | None:
         picked = self._selection()
@@ -431,6 +445,27 @@ class BrowserPanel(QtWidgets.QWidget):
         from .ui_compare import CompareDialog
 
         CompareDialog(comp, raw, self).exec()
+
+    @_guarded
+    def files_selected(self) -> None:
+        comp, client, rev = self._selected_component(), self._client(), self._files_revision()
+        if not (comp and client and rev) or self._overview is None:
+            return
+        design_id = self._overview.id
+        rev_id = rev.id
+
+        def reload():
+            raw = self._call(client.staff_design_overview, design_id)
+            if raw is None:
+                return None
+            fresh = model.DesignOverview.parse(raw)
+            comp2 = fresh.components.get(comp.id)
+            return next((r for r in comp2.revisions if r.id == rev_id), None) if comp2 else None
+
+        from .ui_files import FilesDialog
+
+        FilesDialog(client, comp.ref, rev, reload, self).exec()
+        self._reload_overview()
 
     @_guarded
     def acknowledge_selected(self) -> None:
