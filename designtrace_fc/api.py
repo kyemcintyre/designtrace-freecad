@@ -12,7 +12,9 @@ import hashlib
 import http.client
 import json
 import os
+import socket
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +39,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
+# A failed name lookup never reached the server, so it is safe to try again whatever the method. Windows reports these now and then
+# (Errno 11001 getaddrinfo failed) on a VPN, Wi-Fi roaming or a busy resolver, and the next lookup a moment later works.
+RETRY_DELAYS = (0.5, 1.5)
+_sleep = time.sleep
 _MAYBE_SENT = (TimeoutError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError, http.client.HTTPException)
 
 
@@ -126,8 +132,18 @@ class Client:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(self._url(path, query), data=data, headers=headers, method=method)
         try:
-            with _OPENER.open(req, timeout=self.timeout) as resp:
-                raw = resp.read()
+            for attempt in range(len(RETRY_DELAYS) + 1):
+                try:
+                    with _OPENER.open(req, timeout=self.timeout) as resp:
+                        raw = resp.read()
+                    break
+                except urllib.error.URLError as exc:
+                    lookup_failed = isinstance(exc.reason, socket.gaierror)
+                    if not lookup_failed or attempt >= len(RETRY_DELAYS):
+                        raise
+                    _sleep(RETRY_DELAYS[attempt])
+                    if stream is not None:
+                        stream[0].seek(0)
         except urllib.error.HTTPError as exc:
             raise self._error_from_http(exc) from None
         except urllib.error.URLError as exc:
