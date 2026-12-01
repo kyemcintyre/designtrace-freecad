@@ -326,7 +326,7 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
     A PDF has one page per TechDraw page: those named in `pages`, in that order (default: all of them, in tree order). Each page is
     drawn here and the pages are joined in `finish()`.
 
-    A 3MF holds only the parts named in `bodies` (default: all of them), in that order, as `solid_parts()` names them."""
+    A STEP, STL or 3MF holds only the parts named in `bodies` (default: all of them), in that order, as `solid_parts()` names them."""
     from . import config
     from .exports import ExportError, export_path
 
@@ -353,11 +353,11 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
         if any(hasattr(o, "Mesh") for o in objs):
             raise ExportError("the document only has mesh objects, which can be exported as STL but not as STEP or 3MF")
         raise ExportError("no solid shapes to export")
-    if fmt == "3mf" and bodies is not None:
+    if bodies is not None:
         by_name = dict(shapes)
         shapes = [(name, by_name[name]) for name in bodies if name in by_name]   # in the order chosen in the dialog
         if not shapes:
-            raise ExportError("no body is selected for the 3MF")
+            raise ExportError(f"no body is selected for the {fmt.upper()}")
     if split is None:
         split = settings.split_exports
     if split and len(shapes) > 1:

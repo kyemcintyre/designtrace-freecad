@@ -133,10 +133,10 @@ class ExportTest(unittest.TestCase):
         _, written = self.run_export("3mf", [Obj("A")], shapes=(("A", "sa"), ("B", "sb"), ("C", "sc")), bodies=["C", "A"])
         self.assertEqual(written[0], ("3mf", ["C", "A"], "PRT-0001-x.3mf"))   # in the order chosen in the dialog
 
-    def test_the_body_choice_leaves_step_and_stl_whole(self):
+    def test_step_and_stl_hold_only_the_chosen_bodies_too(self):
         for fmt in ("step", "stl"):
-            _, written = self.run_export(fmt, [Obj("A")], bodies=["A"])
-            self.assertEqual(written[0][1], ["A", "B"])
+            _, written = self.run_export(fmt, [Obj("A")], bodies=["B"])
+            self.assertEqual(written[0], (fmt, ["B"], f"PRT-0001-x.{fmt}"))
 
     def test_split_3mf_makes_a_file_per_chosen_body(self):
         names, _ = self.run_export("3mf", [Obj("A")], shapes=(("A", "sa"), ("B", "sb"), ("C", "sc")), split=True, bodies=["B", "C"])
@@ -145,7 +145,7 @@ class ExportTest(unittest.TestCase):
     def test_a_3mf_with_no_body_chosen_says_so(self):
         with self.assertRaises(exports.ExportError) as cm:
             self.run_export("3mf", [Obj("A")], bodies=[])
-        self.assertIn("no body is selected", str(cm.exception))
+        self.assertIn("no body is selected for the 3MF", str(cm.exception))
 
     def test_solid_parts_lists_the_names_an_export_would_use(self):
         objs = [Obj("A"), Obj("Hidden", visible=False), Obj("Page", "TechDraw::DrawPage")]
