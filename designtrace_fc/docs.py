@@ -137,8 +137,8 @@ def top_level_objects(doc, visible_only: bool = True) -> list:
     parts). FreeCAD's `RootObjects` is not this: it leaves out any object something else refers to (a Binder or Link of a Body, a
     sketch used elsewhere), so a part whose bodies are linked into an assembly has no RootObjects at all.
     With `visible_only` (default) hidden objects are left out, and TechDraw pages always are."""
-    inside = {c.Name for o in doc.Objects for c in _as_objects(getattr(o, "Group", None))}
-    return [o for o in doc.Objects if o.Name not in inside and not o.TypeId.startswith("TechDraw::")
+    inside = {c.Name for o in doc.Objects for c in _as_objects(getattr(o, "Group", None)) + _as_objects(getattr(o, "OriginFeatures", None))}
+    return [o for o in doc.Objects if o.Name not in inside and not o.TypeId.startswith("TechDraw::") and o.TypeId != "App::Origin"
             and (not visible_only or getattr(o, "Visibility", False))]
 
 

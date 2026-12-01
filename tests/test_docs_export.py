@@ -75,11 +75,13 @@ class TopLevelTest(unittest.TestCase):
         front, back = Obj("Front", "PartDesign::Body", name="Body"), Obj("Back", "PartDesign::Body", name="Body001")
         pad = Obj("Pad", "PartDesign::Pad", name="Pad")
         front.Group = [pad]
-        origin_line = Obj("X_Axis", "App::Line", visible=False)
-        doc = types.SimpleNamespace(RootObjects=[], Objects=[front, pad, back, origin_line, Obj("Page", "TechDraw::DrawPage"),
+        plane = Obj("XY-plane", "App::Plane")   # origin planes are visible in the tree but belong to the Origin
+        origin = Obj("Origin", "App::Origin")
+        origin.OriginFeatures = [plane]
+        doc = types.SimpleNamespace(RootObjects=[], Objects=[front, pad, origin, plane, back, Obj("Page", "TechDraw::DrawPage"),
                                                               Obj("Hidden", "Part::Feature", visible=False)])
         self.assertEqual([o.Label for o in docs.top_level_objects(doc)], ["Front", "Back"])
-        self.assertEqual([o.Label for o in docs.top_level_objects(doc, visible_only=False)], ["Front", "Back", "X_Axis", "Hidden"])
+        self.assertEqual([o.Label for o in docs.top_level_objects(doc, visible_only=False)], ["Front", "Back", "Hidden"])
 
     def test_the_export_uses_them(self):
         front, back = Obj("Front", "PartDesign::Body", name="Body"), Obj("Back", "PartDesign::Body", name="Body001")
