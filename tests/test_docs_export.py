@@ -131,7 +131,7 @@ class ExportTest(unittest.TestCase):
 
     def test_a_3mf_holds_only_the_chosen_bodies(self):
         _, written = self.run_export("3mf", [Obj("A")], shapes=(("A", "sa"), ("B", "sb"), ("C", "sc")), bodies=["C", "A"])
-        self.assertEqual(written[0], ("3mf", ["A", "C"], "PRT-0001-x.3mf"))   # in the document's order, not the order ticked
+        self.assertEqual(written[0], ("3mf", ["C", "A"], "PRT-0001-x.3mf"))   # in the order chosen in the dialog
 
     def test_the_body_choice_leaves_step_and_stl_whole(self):
         for fmt in ("step", "stl"):

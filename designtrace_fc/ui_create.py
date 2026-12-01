@@ -367,7 +367,19 @@ class PushDialog(QtWidgets.QDialog):
         return (self.visibility_box.currentData() or "") if self.visibility_box is not None else ""
 
     def _add_page_chooser(self, layout, path: str, ref: str, found: list[tuple[str, str]]) -> None:
-        group = QtWidgets.QGroupBox(f"Pages of the {ref} PDF (tick to include, drag or use the buttons to reorder)")
+        group, lst = self._add_chooser(layout, f"Pages of the {ref} PDF (tick to include, drag or use the buttons to reorder)", found)
+        self.page_lists[path] = lst
+        self.page_groups.append(group)
+
+    def _add_body_chooser(self, layout, ref: str, path: str, names: list[str]) -> None:
+        group, lst = self._add_chooser(layout, f"Bodies of {ref} in the 3MF (tick to include, drag or use the buttons to reorder)",
+                                       [(n, n) for n in names])
+        self.body_lists[path] = lst
+        self.body_groups.append(group)
+
+    def _add_chooser(self, layout, title: str, found: list[tuple[str, str]]):
+        """A tick-and-reorder list, the same for the pages of a PDF and the bodies of a 3MF; returns (group box, list)."""
+        group = QtWidgets.QGroupBox(title)
         lst = QtWidgets.QListWidget()
         lst.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
         lst.setDefaultDropAction(QtCore.Qt.DropAction.MoveAction)
@@ -390,37 +402,7 @@ class PushDialog(QtWidgets.QDialog):
         row.addWidget(lst, 1)
         row.addLayout(buttons)
         layout.addWidget(group)
-        self.page_lists[path] = lst
-        self.page_groups.append(group)
-
-    def _add_body_chooser(self, layout, ref: str, path: str, names: list[str]) -> None:
-        group = QtWidgets.QGroupBox(f"Bodies of {ref} to include in the 3MF")
-        lst = QtWidgets.QListWidget()
-        lst.setMinimumHeight(90)
-        for name in names:
-            item = QtWidgets.QListWidgetItem(name)
-            item.setData(QtCore.Qt.ItemDataRole.UserRole, name)
-            item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(QtCore.Qt.CheckState.Checked)
-            lst.addItem(item)
-        all_, none = QtWidgets.QPushButton("All"), QtWidgets.QPushButton("None")
-        all_.clicked.connect(lambda: self._tick_all(lst, True))
-        none.clicked.connect(lambda: self._tick_all(lst, False))
-        side = QtWidgets.QVBoxLayout()
-        side.addWidget(all_)
-        side.addWidget(none)
-        side.addStretch(1)
-        row = QtWidgets.QHBoxLayout(group)
-        row.addWidget(lst, 1)
-        row.addLayout(side)
-        layout.addWidget(group)
-        self.body_lists[path] = lst
-        self.body_groups.append(group)
-
-    @staticmethod
-    def _tick_all(lst: QtWidgets.QListWidget, on: bool) -> None:
-        for i in range(lst.count()):
-            lst.item(i).setCheckState(QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked)
+        return group, lst
 
     def _show_bodies(self) -> None:
         on = self.format_boxes["3mf"].isChecked()
@@ -428,7 +410,7 @@ class PushDialog(QtWidgets.QDialog):
             group.setVisible(on)
 
     def chosen_bodies(self) -> dict[str, list[str]]:
-        """For each document with a body list: the ticked bodies (names as the export gives them)."""
+        """For each document with a body list: the ticked bodies (names as the export gives them), in the order shown."""
         return {path: [lst.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(lst.count())
                        if lst.item(i).checkState() == QtCore.Qt.CheckState.Checked]
                 for path, lst in self.body_lists.items()}
