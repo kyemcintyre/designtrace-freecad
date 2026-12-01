@@ -69,6 +69,32 @@ class GatherTest(unittest.TestCase):
         self.assertFalse(docs.is_foreign_link(Obj("Plain")))
 
 
+class TopLevelTest(unittest.TestCase):
+    def test_bodies_that_something_refers_to_are_still_top_level(self):
+        # the real case: a part whose two bodies are used by a binder / an assembly link has no RootObjects at all
+        front, back = Obj("Front", "PartDesign::Body", name="Body"), Obj("Back", "PartDesign::Body", name="Body001")
+        pad = Obj("Pad", "PartDesign::Pad", name="Pad")
+        front.Group = [pad]
+        plane = Obj("XY-plane", "App::Plane")   # origin planes are visible in the tree but belong to the Origin
+        origin = Obj("Origin", "App::Origin")
+        origin.OriginFeatures = [plane]
+        doc = types.SimpleNamespace(RootObjects=[], Objects=[front, pad, origin, plane, back, Obj("Page", "TechDraw::DrawPage"),
+                                                              Obj("Hidden", "Part::Feature", visible=False)])
+        self.assertEqual([o.Label for o in docs.top_level_objects(doc)], ["Front", "Back"])
+        self.assertEqual([o.Label for o in docs.top_level_objects(doc, visible_only=False)], ["Front", "Back", "Hidden"])
+
+    def test_the_export_uses_them(self):
+        front, back = Obj("Front", "PartDesign::Body", name="Body"), Obj("Back", "PartDesign::Body", name="Body001")
+        doc = types.SimpleNamespace(RootObjects=[], Objects=[front, back])
+        with mock.patch.object(docs, "loaded_document", lambda p: doc), \
+                mock.patch.object(docs, "gather_shapes", lambda objs, inc=False, visible_only=False: ([(o.Label, "s") for o in objs], [], [])), \
+                mock.patch.object(docs, "_make_file", lambda sh, f, t: (lambda: None)), \
+                mock.patch.object(config, "Settings", lambda: types.SimpleNamespace(include_hardware=False, split_exports=False)), \
+                tempfile.TemporaryDirectory() as d:
+            docs.prepare_export("/w/PRT-0007-x.FCStd", "3mf", d)
+            self.assertEqual(docs.solid_parts(doc), ["Front", "Back"])
+
+
 class ExportTest(unittest.TestCase):
     def run_export(self, fmt, objs, hardware=(), include=False, shapes=(("A", "sa"), ("B", "sb")), split=None, setting=False, bodies=None):
         doc = types.SimpleNamespace(RootObjects=objs, Objects=objs)
@@ -105,12 +131,12 @@ class ExportTest(unittest.TestCase):
 
     def test_a_3mf_holds_only_the_chosen_bodies(self):
         _, written = self.run_export("3mf", [Obj("A")], shapes=(("A", "sa"), ("B", "sb"), ("C", "sc")), bodies=["C", "A"])
-        self.assertEqual(written[0], ("3mf", ["A", "C"], "PRT-0001-x.3mf"))   # in the document's order, not the order ticked
+        self.assertEqual(written[0], ("3mf", ["C", "A"], "PRT-0001-x.3mf"))   # in the order chosen in the dialog
 
-    def test_the_body_choice_leaves_step_and_stl_whole(self):
+    def test_step_and_stl_hold_only_the_chosen_bodies_too(self):
         for fmt in ("step", "stl"):
-            _, written = self.run_export(fmt, [Obj("A")], bodies=["A"])
-            self.assertEqual(written[0][1], ["A", "B"])
+            _, written = self.run_export(fmt, [Obj("A")], bodies=["B"])
+            self.assertEqual(written[0], (fmt, ["B"], f"PRT-0001-x.{fmt}"))
 
     def test_split_3mf_makes_a_file_per_chosen_body(self):
         names, _ = self.run_export("3mf", [Obj("A")], shapes=(("A", "sa"), ("B", "sb"), ("C", "sc")), split=True, bodies=["B", "C"])
@@ -119,10 +145,11 @@ class ExportTest(unittest.TestCase):
     def test_a_3mf_with_no_body_chosen_says_so(self):
         with self.assertRaises(exports.ExportError) as cm:
             self.run_export("3mf", [Obj("A")], bodies=[])
-        self.assertIn("no body is selected", str(cm.exception))
+        self.assertIn("no body is selected for the 3MF", str(cm.exception))
 
     def test_solid_parts_lists_the_names_an_export_would_use(self):
-        doc = types.SimpleNamespace(RootObjects=[Obj("A"), Obj("Hidden", visible=False), Obj("Page", "TechDraw::DrawPage")])
+        objs = [Obj("A"), Obj("Hidden", visible=False), Obj("Page", "TechDraw::DrawPage")]
+        doc = types.SimpleNamespace(RootObjects=objs, Objects=objs)
         seen = []
 
         def fake_gather(objs, inc=False, visible_only=False):
@@ -139,7 +166,7 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(name, "PRT-0001-x.stl")
 
     def test_prepare_leaves_the_finishing_for_later(self):
-        doc = types.SimpleNamespace(RootObjects=[Obj("A")], Objects=[])
+        doc = types.SimpleNamespace(RootObjects=[Obj("A")], Objects=[Obj("A")])
         calls = []
         with mock.patch.object(docs, "loaded_document", lambda p: doc), \
                 mock.patch.object(docs, "gather_shapes", lambda *a, **k: ([("A", "sa")], [], [])), \

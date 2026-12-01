@@ -323,14 +323,17 @@ class PushDialog(QtWidgets.QDialog):
         if self.page_groups and "pdf" in self.format_boxes:
             self.format_boxes["pdf"].toggled.connect(self._show_pages)
             self._show_pages()
-        self.body_lists: dict[str, QtWidgets.QListWidget] = {}
-        self.body_groups: list[QtWidgets.QGroupBox] = []
-        for path, names in (bodies or {}).items():
-            if len(names) > 1 and "3mf" in self.format_boxes:
-                self._add_body_chooser(layout, refs.get(path, Path(path).stem), path, names)
-        if self.body_groups and "3mf" in self.format_boxes:
-            self.format_boxes["3mf"].toggled.connect(self._show_bodies)
-            self._show_bodies()
+        self.body_lists: dict[str, dict[str, QtWidgets.QListWidget]] = {}   # format -> document path -> list
+        self.body_groups: dict[str, list[QtWidgets.QGroupBox]] = {}
+        for fmt in exports.SOLID_FORMATS:
+            if fmt not in self.format_boxes:
+                continue
+            for path, names in (bodies or {}).items():
+                if len(names) > 1:
+                    self._add_body_chooser(layout, fmt, refs.get(path, Path(path).stem), path, names)
+            if self.body_groups.get(fmt):
+                self.format_boxes[fmt].toggled.connect(functools.partial(self._show_bodies, fmt))
+                self._show_bodies(fmt)
         buttons = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.StandardButton.Ok | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setText("Upload" if upload_only else "Push")
         buttons.accepted.connect(self.accept)
@@ -367,10 +370,26 @@ class PushDialog(QtWidgets.QDialog):
         return (self.visibility_box.currentData() or "") if self.visibility_box is not None else ""
 
     def _add_page_chooser(self, layout, path: str, ref: str, found: list[tuple[str, str]]) -> None:
-        group = QtWidgets.QGroupBox(f"Pages of the {ref} PDF (tick to include, drag or use the buttons to reorder)")
+        group, lst = self._add_chooser(layout, f"Pages of the {ref} PDF (tick to include, drag or use the buttons to reorder)", found)
+        self.page_lists[path] = lst
+        self.page_groups.append(group)
+
+    def _add_body_chooser(self, layout, fmt: str, ref: str, path: str, names: list[str]) -> None:
+        """Which bodies of a document go into its STEP, STL or 3MF; a 3MF also takes them in the order shown (STEP and STL do not care)."""
+        label = fmt.upper()
+        title = (f"Bodies of {ref} in the {label} (tick to include, drag or use the buttons to reorder)" if fmt == "3mf"
+                 else f"Bodies of {ref} to export as {label} (tick to include)")
+        group, lst = self._add_chooser(layout, title, [(n, n) for n in names], reorder=fmt == "3mf")
+        self.body_lists.setdefault(fmt, {})[path] = lst
+        self.body_groups.setdefault(fmt, []).append(group)
+
+    def _add_chooser(self, layout, title: str, found: list[tuple[str, str]], reorder: bool = True):
+        """A tick-and-reorder list, the same for the pages of a PDF and the bodies of a 3MF; returns (group box, list)."""
+        group = QtWidgets.QGroupBox(title)
         lst = QtWidgets.QListWidget()
-        lst.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
-        lst.setDefaultDropAction(QtCore.Qt.DropAction.MoveAction)
+        if reorder:
+            lst.setDragDropMode(QtWidgets.QAbstractItemView.DragDropMode.InternalMove)
+            lst.setDefaultDropAction(QtCore.Qt.DropAction.MoveAction)
         lst.setMinimumHeight(110)
         for name, label in found:
             item = QtWidgets.QListWidgetItem(label if label == name else f"{label}  ({name})")
@@ -379,59 +398,31 @@ class PushDialog(QtWidgets.QDialog):
             item.setCheckState(QtCore.Qt.CheckState.Checked)
             lst.addItem(item)
         lst.setCurrentRow(0)
-        up, down = QtWidgets.QPushButton("Move up"), QtWidgets.QPushButton("Move down")
-        up.clicked.connect(lambda: self._move_page(lst, -1))
-        down.clicked.connect(lambda: self._move_page(lst, 1))
-        buttons = QtWidgets.QVBoxLayout()
-        buttons.addWidget(up)
-        buttons.addWidget(down)
-        buttons.addStretch(1)
         row = QtWidgets.QHBoxLayout(group)
         row.addWidget(lst, 1)
-        row.addLayout(buttons)
+        if reorder:
+            up, down = QtWidgets.QPushButton("Move up"), QtWidgets.QPushButton("Move down")
+            up.clicked.connect(lambda: self._move_page(lst, -1))
+            down.clicked.connect(lambda: self._move_page(lst, 1))
+            buttons = QtWidgets.QVBoxLayout()
+            buttons.addWidget(up)
+            buttons.addWidget(down)
+            buttons.addStretch(1)
+            row.addLayout(buttons)
         layout.addWidget(group)
-        self.page_lists[path] = lst
-        self.page_groups.append(group)
+        return group, lst
 
-    def _add_body_chooser(self, layout, ref: str, path: str, names: list[str]) -> None:
-        group = QtWidgets.QGroupBox(f"Bodies of {ref} to include in the 3MF")
-        lst = QtWidgets.QListWidget()
-        lst.setMinimumHeight(90)
-        for name in names:
-            item = QtWidgets.QListWidgetItem(name)
-            item.setData(QtCore.Qt.ItemDataRole.UserRole, name)
-            item.setFlags(item.flags() | QtCore.Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(QtCore.Qt.CheckState.Checked)
-            lst.addItem(item)
-        all_, none = QtWidgets.QPushButton("All"), QtWidgets.QPushButton("None")
-        all_.clicked.connect(lambda: self._tick_all(lst, True))
-        none.clicked.connect(lambda: self._tick_all(lst, False))
-        side = QtWidgets.QVBoxLayout()
-        side.addWidget(all_)
-        side.addWidget(none)
-        side.addStretch(1)
-        row = QtWidgets.QHBoxLayout(group)
-        row.addWidget(lst, 1)
-        row.addLayout(side)
-        layout.addWidget(group)
-        self.body_lists[path] = lst
-        self.body_groups.append(group)
-
-    @staticmethod
-    def _tick_all(lst: QtWidgets.QListWidget, on: bool) -> None:
-        for i in range(lst.count()):
-            lst.item(i).setCheckState(QtCore.Qt.CheckState.Checked if on else QtCore.Qt.CheckState.Unchecked)
-
-    def _show_bodies(self) -> None:
-        on = self.format_boxes["3mf"].isChecked()
-        for group in self.body_groups:
+    def _show_bodies(self, fmt: str) -> None:
+        on = self.format_boxes[fmt].isChecked()
+        for group in self.body_groups.get(fmt, []):
             group.setVisible(on)
 
-    def chosen_bodies(self) -> dict[str, list[str]]:
-        """For each document with a body list: the ticked bodies (names as the export gives them)."""
-        return {path: [lst.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(lst.count())
-                       if lst.item(i).checkState() == QtCore.Qt.CheckState.Checked]
-                for path, lst in self.body_lists.items()}
+    def chosen_bodies(self) -> dict[str, dict[str, list[str]]]:
+        """For each solid format and each document with a body list: the ticked bodies (names as the export gives them), in the order shown."""
+        return {fmt: {path: [lst.item(i).data(QtCore.Qt.ItemDataRole.UserRole) for i in range(lst.count())
+                             if lst.item(i).checkState() == QtCore.Qt.CheckState.Checked]
+                      for path, lst in lists.items()}
+                for fmt, lists in self.body_lists.items()}
 
     @staticmethod
     def _move_page(lst: QtWidgets.QListWidget, step: int) -> None:
@@ -461,9 +452,10 @@ class PushDialog(QtWidgets.QDialog):
         if "pdf" in self.format_boxes and self.format_boxes["pdf"].isChecked() and any(not names for names in self.chosen_pages().values()):
             QtWidgets.QMessageBox.warning(self, "DesignTrace", "Tick at least one page for the PDF, or untick PDF.")
             return
-        if "3mf" in self.format_boxes and self.format_boxes["3mf"].isChecked() and any(not names for names in self.chosen_bodies().values()):
-            QtWidgets.QMessageBox.warning(self, "DesignTrace", "Tick at least one body for the 3MF, or untick 3MF.")
-            return
+        for fmt, per_doc in self.chosen_bodies().items():
+            if self.format_boxes[fmt].isChecked() and any(not names for names in per_doc.values()):
+                QtWidgets.QMessageBox.warning(self, "DesignTrace", f"Tick at least one body for the {fmt.upper()}, or untick {fmt.upper()}.")
+                return
         super().accept()
 
     def chosen_formats(self) -> list[str]:
@@ -542,8 +534,8 @@ def _solid_bodies(pset: pushset.PushSet, upload_only: bool = False) -> dict[str,
 
 def _export_off_gui(source, fmt, outdir, split=None, pages=None, bodies=None):
     """Reading the document needs the GUI thread; the slow pure-Python part of a 3MF (or the joining of PDF pages) runs here, on the worker.
-    `pages` maps a document's path to the TechDraw pages to put in its PDF, in order."""
-    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split, (pages or {}).get(str(source)), (bodies or {}).get(str(source)))
+    `pages` maps a document's path to the TechDraw pages to put in its PDF, in order; `bodies` maps a solid format to each document's bodies to export."""
+    jobs = worker.on_gui(docs.prepare_export, source, fmt, outdir, split, (pages or {}).get(str(source)), ((bodies or {}).get(fmt) or {}).get(str(source)))
     for _target, finish in jobs:
         finish()
     return [target for target, _ in jobs]

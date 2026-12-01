@@ -132,6 +132,16 @@ def references(doc):
     return refs
 
 
+def top_level_objects(doc, visible_only: bool = True) -> list:
+    """The objects of a document that sit directly in it: not inside another object's Group (a Body's features, an assembly's
+    parts). FreeCAD's `RootObjects` is not this: it leaves out any object something else refers to (a Binder or Link of a Body, a
+    sketch used elsewhere), so a part whose bodies are linked into an assembly has no RootObjects at all.
+    With `visible_only` (default) hidden objects are left out, and TechDraw pages always are."""
+    inside = {c.Name for o in doc.Objects for c in _as_objects(getattr(o, "Group", None)) + _as_objects(getattr(o, "OriginFeatures", None))}
+    return [o for o in doc.Objects if o.Name not in inside and not o.TypeId.startswith("TechDraw::") and o.TypeId != "App::Origin"
+            and (not visible_only or getattr(o, "Visibility", False))]
+
+
 def pick_root(objects):
     """The object of a document an assembly should link to: the first top-level object that is not FreeCAD's origin (a Body, a
     shape or a group). None when there is nothing to link."""
@@ -149,7 +159,7 @@ def insert_link(doc, path: str | Path) -> str:
     if any(r.path and Path(r.path).resolve() == Path(path).resolve() for r in references(doc)):
         raise ValueError(f"{doc.Label} already links to {Path(path).name}.")
     other = loaded_document(path) or app.openDocument(str(path))
-    target = pick_root(other.RootObjects)
+    target = pick_root(top_level_objects(other, visible_only=False))
     if target is None:
         raise ValueError(f"{Path(path).name} has nothing to link to.")
     link = doc.addObject("App::Link", target.Label)
@@ -297,7 +307,7 @@ def solid_parts(doc) -> list[str]:
     lets you choose from. Empty when nothing visible has a solid shape. GUI thread."""
     from . import config
 
-    objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
+    objs = top_level_objects(doc)
     if not objs:
         return []
     shapes, _hardware, _noshape = gather_shapes(objs, config.Settings().include_hardware, visible_only=True)
@@ -316,7 +326,7 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
     A PDF has one page per TechDraw page: those named in `pages`, in that order (default: all of them, in tree order). Each page is
     drawn here and the pages are joined in `finish()`.
 
-    A 3MF holds only the parts named in `bodies` (default: all of them), as `solid_parts()` names them."""
+    A STEP, STL or 3MF holds only the parts named in `bodies` (default: all of them), in that order, as `solid_parts()` names them."""
     from . import config
     from .exports import ExportError, export_path
 
@@ -326,7 +336,7 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
     out = export_path(source, fmt, outdir)
     if fmt == "pdf":
         return [(out, _prepare_pdf(doc, out, pages))]
-    objs = [o for o in doc.RootObjects if getattr(o, "Visibility", False) and not o.TypeId.startswith("TechDraw::")]
+    objs = top_level_objects(doc)
     if not objs:
         raise ExportError("nothing visible to export")
     # every solid format is made from the gathered parts, so hidden objects and hardware are treated alike in all of them
@@ -343,10 +353,11 @@ def prepare_export(source: str | Path, fmt: str, outdir: str | Path, split: bool
         if any(hasattr(o, "Mesh") for o in objs):
             raise ExportError("the document only has mesh objects, which can be exported as STL but not as STEP or 3MF")
         raise ExportError("no solid shapes to export")
-    if fmt == "3mf" and bodies is not None:
-        shapes = [(name, shape) for name, shape in shapes if name in bodies]
+    if bodies is not None:
+        by_name = dict(shapes)
+        shapes = [(name, by_name[name]) for name in bodies if name in by_name]   # in the order chosen in the dialog
         if not shapes:
-            raise ExportError("no body is selected for the 3MF")
+            raise ExportError(f"no body is selected for the {fmt.upper()}")
     if split is None:
         split = settings.split_exports
     if split and len(shapes) > 1:
