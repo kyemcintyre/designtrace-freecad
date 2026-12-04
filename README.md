@@ -10,7 +10,7 @@ revisions for review.
 
 ## Requirements
 
-- FreeCAD 1.1 or later (built-in Assembly workbench)
+- FreeCAD 1.1 or later, including 26.3 (built-in Assembly workbench)
 - DesignTrace **0.16 or newer**, which adds the staff write endpoints and the `flag` / revision `links` fields of the design overview.
   Browsing, release and compare also work on 0.14.0, but pulling stops with a message there, because without the links an
   assembly's parts would be missed

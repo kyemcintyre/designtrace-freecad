@@ -61,6 +61,21 @@ class GatherTest(unittest.TestCase):
         shapes, hardware, _ = self.gather([asm], include_hardware=True)
         self.assertEqual(([n for n, _ in shapes], hardware), (["Mag", "Brk"], []))
 
+    def test_link_array_to_another_folder_is_hardware(self):
+        # FreeCAD 26.3's Part link arrays are App::Links underneath, but their TypeId is Part::LinkArray...
+        lib = Obj("Bolt", filename="/lib/bolt.FCStd")
+        asm = Obj("Assembly", "Assembly::AssemblyObject", children=[Obj("Bolt_Link", "Part::LinkArrayPolar", name="A1", linked=lib)])
+        shapes, hardware, _ = self.gather([asm])
+        self.assertEqual((shapes, hardware), ([], ["Bolt_Link"]))
+        shapes, hardware, _ = self.gather([asm], include_hardware=True)
+        self.assertEqual(([n for n, _ in shapes], hardware), (["Bolt"], []))
+
+    def test_assembly_bookkeeping_groups_are_skipped(self):
+        groups = [Obj(t.split("::")[1], t, solid=True) for t in
+                  ("Assembly::JointGroup", "Assembly::ViewGroup", "Assembly::BomGroup", "Assembly::SimulationGroup", "Assembly::SnapshotGroup")]
+        asm = Obj("Assembly", "Assembly::AssemblyObject", children=groups + [Obj("Base", name="B1")])
+        self.assertEqual([n for n, _ in self.gather([asm])[0]], ["Base"])
+
     def test_link_to_the_same_document_or_nothing_is_not_hardware(self):
         link = Obj("L", "App::Link")
         self.assertFalse(docs.is_foreign_link(link))

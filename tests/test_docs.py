@@ -107,6 +107,22 @@ class TupleLinkTest(unittest.TestCase):
         found = docs.references(here)
         self.assertEqual(sorted((r.path, r.kind) for r in found), sorted([("/w/b.FCStd", "view"), ("/w/b.FCStd", "link")]))
 
+    def test_link_array_is_a_link_counted_per_element(self):
+        here = types.SimpleNamespace(Name="A", FileName="/w/a.FCStd")
+        there = types.SimpleNamespace(Name="B", FileName="/w/b.FCStd")
+        bolt = self.obj("PartDesign::Body", there)
+        array = self.obj("Part::LinkArrayLinear", here, LinkedObject=bolt, ElementCount=6)
+        here.Objects = [array]
+        found = docs.references(here)
+        self.assertEqual([(r.path, r.kind, r.qty) for r in found], [("/w/b.FCStd", "link", 6)])
+
+    def test_is_link(self):
+        self.assertTrue(docs.is_link(self.obj("App::Link", None)))
+        self.assertTrue(docs.is_link(self.obj("Part::LinkArrayCircular", None)))
+        self.assertFalse(docs.is_link(self.obj("Part::Feature", None)))
+        derived = self.obj("Custom::MyLink", None, isDerivedFrom=lambda t: t == "App::Link")
+        self.assertTrue(docs.is_link(derived))
+
     def test_group_with_tuples_and_junk_is_walked(self):
         here = types.SimpleNamespace(Name="A", FileName="/w/a.FCStd")
         child = self.obj("Part::Box", here, Label="Box", Name="Box")
