@@ -81,12 +81,67 @@ def _external_file(obj, doc) -> str | None:
     return other.FileName
 
 
-def _follow(obj):
-    """The object an App::Link points at (itself for anything else)."""
-    linked = getattr(obj, "LinkedObject", None) if obj.TypeId.startswith("App::Link") else None
+LINK_TYPE_PREFIXES = ("App::Link", "Part::LinkArray")
+
+
+def is_link(obj) -> bool:
+    """An App::Link or a type built on it: App::LinkElement and App::LinkGroup, and the Part link arrays FreeCAD 26.3 added to
+    Assembly (Part::LinkArrayLinear, Part::LinkArrayPolar, ...), whose TypeId does not start with App::Link."""
+    if str(getattr(obj, "TypeId", "")).startswith(LINK_TYPE_PREFIXES):
+        return True
+    try:
+        return bool(obj.isDerivedFrom("App::Link"))
+    except Exception:
+        return False
+
+
+MAX_LINK_DEPTH = 32   # a guard against a link that ends up pointing back at itself
+
+
+def _linked(obj):
+    """The object a link points at directly, or None."""
+    linked = getattr(obj, "LinkedObject", None) if is_link(obj) else None
     if isinstance(linked, tuple) and linked:   # a link to a sub-element is (object, "Face1")
         linked = linked[0]
-    return linked if linked is not None and hasattr(linked, "Document") else obj
+    return linked if linked is not None and hasattr(linked, "Document") else None
+
+
+def _follow(obj):
+    """What a link points at, followed through links in the same file until it reaches another file (itself for anything
+    else). FreeCAD only arrays an object of the active document, so in an assembly a link array points at the part's link
+    in the same file, which points at the part file. A link into another file is not followed further: that file is the one
+    referenced."""
+    doc = getattr(obj, "Document", None)
+    seen = {id(obj)}
+    for _ in range(MAX_LINK_DEPTH):
+        linked = _linked(obj)
+        if linked is None or id(linked) in seen:
+            break
+        seen.add(id(linked))
+        obj = linked
+        if obj.Document != doc:
+            break
+    return obj
+
+
+def _instances(obj) -> int:
+    """How many copies a link places: 1, or its ElementCount less the elements suppressed in a 26.3 link array."""
+    count = int(getattr(obj, "ElementCount", 0) or 0)
+    if count <= 0:
+        return 1
+    suppressed = sum(1 for e in _as_objects(getattr(obj, "ElementList", None)) if getattr(e, "Suppressed", False))
+    return max(0, count - suppressed)
+
+
+def _array_sources(doc) -> set[int]:
+    """Hidden links that another link of this document points at: the source an array was made from. FreeCAD hides it and
+    keeps it, so it would be counted once more on top of the array's copies."""
+    sources = set()
+    for obj in doc.Objects:
+        linked = _linked(obj)
+        if linked is not None and is_link(linked) and not getattr(linked, "Visibility", True):
+            sources.add(id(linked))
+    return sources
 
 
 def _as_objects(value):
@@ -109,13 +164,16 @@ def references(doc):
     from .links import LINK, OTHER, VIEW, Reference
 
     refs: list[Reference] = []
+    sources = _array_sources(doc)
     for obj in doc.Objects:
         tid = obj.TypeId
-        if tid.startswith("App::Link"):
+        if tid == "App::LinkElement" or id(obj) in sources:
+            continue   # an array's own elements (its ElementCount covers them) or the hidden link it was made from
+        if is_link(obj):
             path = _external_file(_follow(obj), doc)
-            if path:
-                count = int(getattr(obj, "ElementCount", 0) or 0)
-                refs.append(Reference(path, LINK, max(1, count)))
+            count = _instances(obj)
+            if path and count:
+                refs.append(Reference(path, LINK, count))
         elif tid.startswith("TechDraw::DrawView"):
             for prop in ("Source", "XSource"):
                 for src in _as_objects(getattr(obj, prop, None)):
@@ -439,7 +497,9 @@ def _write_step(shapes, target: Path) -> None:
 # -- named parts for 3MF ---------------------------------------------------------------------------
 
 CONTAINERS = ("Assembly::AssemblyObject", "App::Part", "App::DocumentObjectGroup")
-SKIPPED_CHILDREN = ("App::Origin", "Assembly::JointGroup")
+# An assembly's bookkeeping groups: joints, exploded views, bill of materials, simulations and (26.3) snapshots. None has a solid.
+SKIPPED_CHILDREN = ("App::Origin", "Assembly::JointGroup", "Assembly::ViewGroup", "Assembly::BomGroup", "Assembly::SimulationGroup",
+                    "Assembly::SnapshotGroup")
 TESSELLATION_TOLERANCE = 0.05   # mm
 
 
@@ -458,14 +518,27 @@ def _shape_of(root, sub=""):
     return shp.copy()
 
 
+def export_label(obj) -> str:
+    """The name a part is exported under: its label, less a link's trailing '_Link'. A link whose label is still its internal
+    name (FreeCAD labels a new link array 'PolarLinkArray', 'LinearLinkArray001', ...) is named after what it points at, so a
+    polar array of the bolt's link exports as 'Bolt'. A label the user gave it is kept."""
+    from . import threemf
+
+    if not is_link(obj):
+        return obj.Label
+    if obj.Label == getattr(obj, "Name", None):
+        target = _linked(obj)
+        if target is not None and getattr(target, "Label", ""):
+            return threemf.clean_label(target.Label, is_link(target))
+    return threemf.clean_label(obj.Label, True)
+
+
 def is_foreign_link(obj) -> bool:
     """A link to an object in a file in a different folder (a shared library: hardware), not a part of this project."""
     try:
-        if obj.TypeId == "App::Link":
-            linked = obj.LinkedObject
-            if isinstance(linked, tuple) and linked:
-                linked = linked[0]
-            if linked is None or linked.Document == obj.Document:
+        if is_link(obj):
+            linked = _follow(obj)
+            if linked is obj or linked.Document == obj.Document:
                 return False
             import os
 
@@ -504,7 +577,7 @@ def gather_shapes(objs, include_hardware: bool = False, visible_only: bool = Fal
             if top:
                 noshape.append(obj.Label)
             return
-        shapes.append((threemf.clean_label(obj.Label, obj.TypeId == "App::Link"), shape))
+        shapes.append((export_label(obj), shape))
 
     for o in objs:
         walk(o, o, "", True)

@@ -61,6 +61,49 @@ class GatherTest(unittest.TestCase):
         shapes, hardware, _ = self.gather([asm], include_hardware=True)
         self.assertEqual(([n for n, _ in shapes], hardware), (["Mag", "Brk"], []))
 
+    def test_link_array_of_library_hardware_is_hardware(self):
+        # The array points at the bolt's link in this file (hidden), which points into the library folder.
+        lib = Obj("Bolt", filename="/lib/bolt.FCStd")
+        source = Obj("Bolt_Link", "App::Link", name="L1", linked=lib, visible=False)
+        array = Obj("Bolt_Link001", "Part::LinkArrayPolar", name="A1", linked=source)
+        asm = Obj("Assembly", "Assembly::AssemblyObject", children=[source, array, Obj("Base", name="B1")])
+        shapes, hardware, _ = self.gather([asm], visible_only=True)
+        self.assertEqual(([n for n, _ in shapes], hardware), (["Base"], ["Bolt_Link001"]))
+        shapes, hardware, _ = self.gather([asm], include_hardware=True, visible_only=True)
+        self.assertEqual(([n for n, _ in shapes], hardware), (["Bolt", "Base"], []))
+
+    def test_link_array_with_its_default_label_is_named_after_its_part(self):
+        # FreeCAD labels a new array after its type ('PolarLinkArray'); the array of the bolt's link should export as 'Bolt'.
+        bolt = Obj("Bolt", filename="/p/bolt.FCStd")
+        source = Obj("Bolt_Link", "App::Link", name="Bolt_Link", linked=bolt, visible=False)
+        polar = Obj("PolarLinkArray", "Part::LinkArrayPolar", name="PolarLinkArray", linked=source)
+        linear = Obj("LinearLinkArray001", "Part::LinkArrayLinear", name="LinearLinkArray001", linked=source)
+        renamed = Obj("Bolt circle", "Part::LinkArrayPolar", name="PolarLinkArray001", linked=source)
+        body = Obj("Rib", name="Body")
+        of_body = Obj("LinearLinkArray", "Part::LinkArrayLinear", name="LinearLinkArray", linked=body)
+        asm = Obj("Assembly", "Assembly::AssemblyObject", children=[source, polar, linear, renamed, body, of_body])
+        names = [n for n, _ in self.gather([asm], visible_only=True)[0]]
+        self.assertEqual(names, ["Bolt", "Bolt_2", "Bolt circle", "Rib", "Rib_2"])
+
+    def test_a_plain_link_with_its_default_label_is_named_after_its_part(self):
+        pin = Obj("Pin", filename="/p/pin.FCStd")
+        self.assertEqual(docs.export_label(Obj("Link001", "App::Link", name="Link001", linked=pin)), "Pin")
+        self.assertEqual(docs.export_label(Obj("Pin_Link002", "App::Link", name="Link002", linked=pin)), "Pin")
+        self.assertEqual(docs.export_label(Obj("Link", "App::Link", name="Link")), "Link")   # links to nothing
+        self.assertEqual(docs.export_label(Obj("Base", name="Base")), "Base")
+
+    def test_link_array_of_a_project_part_is_not_hardware(self):
+        part = Obj("Pin", filename="/p/pin.FCStd")
+        source = Obj("Pin_Link", "App::Link", name="L1", linked=part, visible=False)
+        array = Obj("Pin_Link001", "Part::LinkArrayLinear", name="A1", linked=source)
+        self.assertFalse(docs.is_foreign_link(array))
+
+    def test_assembly_bookkeeping_groups_are_skipped(self):
+        groups = [Obj(t.split("::")[1], t, solid=True) for t in
+                  ("Assembly::JointGroup", "Assembly::ViewGroup", "Assembly::BomGroup", "Assembly::SimulationGroup", "Assembly::SnapshotGroup")]
+        asm = Obj("Assembly", "Assembly::AssemblyObject", children=groups + [Obj("Base", name="B1")])
+        self.assertEqual([n for n, _ in self.gather([asm])[0]], ["Base"])
+
     def test_link_to_the_same_document_or_nothing_is_not_hardware(self):
         link = Obj("L", "App::Link")
         self.assertFalse(docs.is_foreign_link(link))
