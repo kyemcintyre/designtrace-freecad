@@ -61,14 +61,22 @@ class GatherTest(unittest.TestCase):
         shapes, hardware, _ = self.gather([asm], include_hardware=True)
         self.assertEqual(([n for n, _ in shapes], hardware), (["Mag", "Brk"], []))
 
-    def test_link_array_to_another_folder_is_hardware(self):
-        # FreeCAD 26.3's Part link arrays are App::Links underneath, but their TypeId is Part::LinkArray...
+    def test_link_array_of_library_hardware_is_hardware(self):
+        # The array points at the bolt's link in this file (hidden), which points into the library folder.
         lib = Obj("Bolt", filename="/lib/bolt.FCStd")
-        asm = Obj("Assembly", "Assembly::AssemblyObject", children=[Obj("Bolt_Link", "Part::LinkArrayPolar", name="A1", linked=lib)])
-        shapes, hardware, _ = self.gather([asm])
-        self.assertEqual((shapes, hardware), ([], ["Bolt_Link"]))
-        shapes, hardware, _ = self.gather([asm], include_hardware=True)
-        self.assertEqual(([n for n, _ in shapes], hardware), (["Bolt"], []))
+        source = Obj("Bolt_Link", "App::Link", name="L1", linked=lib, visible=False)
+        array = Obj("Bolt_Link001", "Part::LinkArrayPolar", name="A1", linked=source)
+        asm = Obj("Assembly", "Assembly::AssemblyObject", children=[source, array, Obj("Base", name="B1")])
+        shapes, hardware, _ = self.gather([asm], visible_only=True)
+        self.assertEqual(([n for n, _ in shapes], hardware), (["Base"], ["Bolt_Link001"]))
+        shapes, hardware, _ = self.gather([asm], include_hardware=True, visible_only=True)
+        self.assertEqual(([n for n, _ in shapes], hardware), (["Bolt", "Base"], []))
+
+    def test_link_array_of_a_project_part_is_not_hardware(self):
+        part = Obj("Pin", filename="/p/pin.FCStd")
+        source = Obj("Pin_Link", "App::Link", name="L1", linked=part, visible=False)
+        array = Obj("Pin_Link001", "Part::LinkArrayLinear", name="A1", linked=source)
+        self.assertFalse(docs.is_foreign_link(array))
 
     def test_assembly_bookkeeping_groups_are_skipped(self):
         groups = [Obj(t.split("::")[1], t, solid=True) for t in

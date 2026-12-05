@@ -107,14 +107,50 @@ class TupleLinkTest(unittest.TestCase):
         found = docs.references(here)
         self.assertEqual(sorted((r.path, r.kind) for r in found), sorted([("/w/b.FCStd", "view"), ("/w/b.FCStd", "link")]))
 
-    def test_link_array_is_a_link_counted_per_element(self):
-        here = types.SimpleNamespace(Name="A", FileName="/w/a.FCStd")
-        there = types.SimpleNamespace(Name="B", FileName="/w/b.FCStd")
+    def docs_ab(self):
+        return types.SimpleNamespace(Name="A", FileName="/w/a.FCStd"), types.SimpleNamespace(Name="B", FileName="/w/b.FCStd")
+
+    def test_link_array_made_in_an_assembly_counts_its_copies(self):
+        # As Part_LinkArray* builds it: the array points at the part's link in this file, which it hides.
+        here, there = self.docs_ab()
         bolt = self.obj("PartDesign::Body", there)
-        array = self.obj("Part::LinkArrayLinear", here, LinkedObject=bolt, ElementCount=6)
-        here.Objects = [array]
-        found = docs.references(here)
-        self.assertEqual([(r.path, r.kind, r.qty) for r in found], [("/w/b.FCStd", "link", 6)])
+        source = self.obj("App::Link", here, LinkedObject=bolt, ElementCount=0, Visibility=False)
+        array = self.obj("Part::LinkArrayLinear", here, LinkedObject=source, ElementCount=6, Visibility=True)
+        here.Objects = [source, array]
+        self.assertEqual([(r.path, r.kind, r.qty) for r in docs.references(here)], [("/w/b.FCStd", "link", 6)])
+
+    def test_suppressed_copies_and_shown_elements_are_not_counted(self):
+        here, there = self.docs_ab()
+        bolt = self.obj("PartDesign::Body", there)
+        source = self.obj("App::Link", here, LinkedObject=bolt, ElementCount=0, Visibility=False)
+        elements = [self.obj("App::LinkElement", here, LinkedObject=source, Suppressed=i in (1, 3)) for i in range(6)]
+        array = self.obj("Part::LinkArrayPolar", here, LinkedObject=source, ElementCount=6, ElementList=elements)
+        here.Objects = [source, array, *elements]
+        self.assertEqual([(r.path, r.qty) for r in docs.references(here)], [("/w/b.FCStd", 4)])
+
+    def test_a_visible_link_used_by_another_link_still_counts(self):
+        here, there = self.docs_ab()
+        bolt = self.obj("PartDesign::Body", there)
+        source = self.obj("App::Link", here, LinkedObject=bolt, ElementCount=0, Visibility=True)
+        array = self.obj("Part::LinkArrayLinear", here, LinkedObject=source, ElementCount=3)
+        here.Objects = [source, array]
+        self.assertEqual(sorted(r.qty for r in docs.references(here)), [1, 3])
+
+    def test_a_link_into_another_file_is_not_followed_further(self):
+        here, there = self.docs_ab()
+        third = types.SimpleNamespace(Name="C", FileName="/w/c.FCStd")
+        far = self.obj("Part::Box", third)
+        link_in_b = self.obj("App::Link", there, LinkedObject=far)
+        here.Objects = [self.obj("App::Link", here, LinkedObject=link_in_b, ElementCount=0)]
+        self.assertEqual([r.path for r in docs.references(here)], ["/w/b.FCStd"])
+
+    def test_a_link_loop_ends(self):
+        here, _ = self.docs_ab()
+        a = self.obj("App::Link", here, ElementCount=0)
+        b = self.obj("App::Link", here, LinkedObject=a, ElementCount=0)
+        a.LinkedObject = b
+        here.Objects = [a, b]
+        self.assertEqual(docs.references(here), [])
 
     def test_is_link(self):
         self.assertTrue(docs.is_link(self.obj("App::Link", None)))
