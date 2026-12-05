@@ -518,6 +518,21 @@ def _shape_of(root, sub=""):
     return shp.copy()
 
 
+def export_label(obj) -> str:
+    """The name a part is exported under: its label, less a link's trailing '_Link'. A link whose label is still its internal
+    name (FreeCAD labels a new link array 'PolarLinkArray', 'LinearLinkArray001', ...) is named after what it points at, so a
+    polar array of the bolt's link exports as 'Bolt'. A label the user gave it is kept."""
+    from . import threemf
+
+    if not is_link(obj):
+        return obj.Label
+    if obj.Label == getattr(obj, "Name", None):
+        target = _linked(obj)
+        if target is not None and getattr(target, "Label", ""):
+            return threemf.clean_label(target.Label, is_link(target))
+    return threemf.clean_label(obj.Label, True)
+
+
 def is_foreign_link(obj) -> bool:
     """A link to an object in a file in a different folder (a shared library: hardware), not a part of this project."""
     try:
@@ -562,7 +577,7 @@ def gather_shapes(objs, include_hardware: bool = False, visible_only: bool = Fal
             if top:
                 noshape.append(obj.Label)
             return
-        shapes.append((threemf.clean_label(obj.Label, is_link(obj)), shape))
+        shapes.append((export_label(obj), shape))
 
     for o in objs:
         walk(o, o, "", True)
